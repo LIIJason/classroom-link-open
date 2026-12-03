@@ -1,0 +1,15 @@
+{
+    default_sni {$DOMAIN}
+}
+
+https://{$DOMAIN} {
+    tls {
+        issuer acme {
+            dir https://acme-v02.api.letsencrypt.org/directory
+            profile shortlived
+            disable_tlsalpn_challenge
+        }
+    }
+    encode zstd gzip
+    reverse_proxy app:3000
+}

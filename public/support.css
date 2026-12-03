@@ -1,0 +1,80 @@
+.support-header {
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+}
+.support-wrap {
+  width: min(100% - 36px, 980px);
+  margin-inline: auto;
+}
+.support-header .support-wrap {
+  min-height: 68px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.support-main {
+  padding-block: clamp(26px, 4vw, 52px) 48px;
+}
+.support-main h1 {
+  margin: 0 0 30px;
+  text-align: center;
+}
+.auth-home {
+  min-height: 0;
+  border-bottom: 1px solid var(--line);
+}
+.auth-home .auth-panel { padding-block: 32px; }
+.auth-home .auth-card h1 { margin-bottom: 24px; }
+.auth-home .auth-card form { gap: 16px; }
+.auth-home .auth-links { padding-bottom: 16px; }
+.home-support {
+  width: min(100% - 48px, 1170px);
+  margin-inline: auto;
+  padding-block: 24px 36px;
+}
+.home-support h2 { margin: 0 0 8px; font-size: 23px; }
+.home-support p { margin: 0; }
+.workspace-support {
+  display: grid;
+  gap: 16px;
+}
+.support-welcome {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+  padding: clamp(18px, 3vw, 36px);
+  background: linear-gradient(112deg, #123b35, #216455);
+  color: #fff;
+}
+.support-welcome h2, .support-report h2 { margin: 0 0 8px; }
+.support-welcome p {
+  margin: 0;
+  max-width: 44em;
+  color: #e2f4ec;
+}
+.support-welcome .button { text-decoration: none; }
+.support-report { padding: clamp(17px, 2.5vw, 25px); }
+.support-report h2 { font-size: 18px; }
+.support-report dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+  margin: 12px 0 0;
+}
+.support-report dl > div {
+  background: #f4f8f6;
+  border-radius: 10px;
+  padding: 11px 13px;
+}
+.support-report dt { font-weight: 650; }
+.support-report dd { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+@media (max-width: 800px) {
+  .auth-home { grid-template-rows: auto auto; }
+  .auth-home .auth-panel { padding-block: 25px; }
+  .auth-home .auth-story > div { display: none; }
+  .home-support { width: calc(100% - 36px); }
+  .support-header .brand { font-size: 18px; }
+}

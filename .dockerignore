@@ -1,0 +1,12 @@
+.git
+.data
+.env
+node_modules
+student/*
+!student/release-trust.cjs
+tests
+scripts/*
+!scripts/recover-platform-admin.js
+.scratch
+docs
+*.log

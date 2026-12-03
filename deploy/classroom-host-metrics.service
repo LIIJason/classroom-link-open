@@ -1,0 +1,17 @@
+[Unit]
+Description=Classroom host resource counters
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/classroom-platform/deploy/host-metrics.py /opt/classroom-platform/.data/host-metrics
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/classroom-platform/.data/host-metrics
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

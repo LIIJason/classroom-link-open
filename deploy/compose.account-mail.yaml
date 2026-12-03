@@ -1,0 +1,12 @@
+services:
+  app:
+    environment:
+      ACCOUNT_MAIL_CONFIG: /run/secrets/classroom-account-mail.json
+      EMAIL_REGISTRATION: ${EMAIL_REGISTRATION:-0}
+    volumes:
+      - type: bind
+        source: ${ACCOUNT_MAIL_FILE:-/etc/classroom-platform/account-mail.json}
+        target: /run/secrets/classroom-account-mail.json
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,9 @@
+[Unit]
+Description=Publish verified classroom database backup for the NAS
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/classroom-backup-publish
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/classroom-backup-ssh/export

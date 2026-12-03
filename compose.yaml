@@ -1,0 +1,83 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-bookworm-slim}
+    restart: unless-stopped
+    environment:
+      PUBLIC_ORIGIN: https://${DOMAIN:?请设置平台域名或公网IP}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?请设置管理员用户名}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请设置管理员密码}
+      TURN_SECRET: ${TURN_SECRET:?请设置TURN共享密钥}
+      TURN_URLS: turn:${TURN_PUBLIC_IP:?请设置服务器公网IP}:3478?transport=udp,turn:${TURN_PUBLIC_IP}:3478?transport=tcp
+      STUN_URL: stun:${TURN_PUBLIC_IP}:3478
+      TRUST_PROXY: "1"
+      CAPACITY_LAB_ENABLED: ${CAPACITY_LAB_ENABLED:-0}
+      LOAD_GUARD_DIRECTORY: /host-metrics
+      LOAD_GUARD_INTERFACE: ${LOAD_GUARD_INTERFACE:-eth0}
+      RELEASE_DIRECTORY: /app/releases
+    volumes:
+      - classroom-data:/app/.data
+      - ./.data/host-metrics:/host-metrics:ro
+      - ./.data/backups:/app/backups
+      - ./.data/releases:/app/releases:ro
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  web:
+    image: ${CADDY_IMAGE:-caddy:2.11.9}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ${CADDY_CONFIG:-./deploy/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+  turn:
+    image: ${TURN_IMAGE:-coturn/coturn:4.19.2-r0}
+    entrypoint: ["turnserver"]
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET}
+      - --realm=${DOMAIN}
+      - --listening-port=3478
+      - --external-ip=${TURN_PUBLIC_IP}/${TURN_PRIVATE_IP:?请设置服务器网卡IP}
+      - --listening-ip=${TURN_PRIVATE_IP}
+      - --relay-ip=${TURN_PRIVATE_IP}
+      - --pidfile=/tmp/classroom-turnserver.pid
+      - --min-port=49160
+      - --max-port=49560
+      - --no-multicast-peers
+      - --no-tls
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+
+volumes:
+  classroom-data:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,5 @@
+html, body { margin: 0; background: transparent; overflow: hidden; font-family: "Microsoft YaHei", sans-serif; }
+.bulletin { position: absolute; left: 0; white-space: nowrap; padding: 10px 25px; border-radius: 12px; background: #173f35f5; border: 2px solid #9fc7a8; color: white; font-size: 36px; font-weight: 600; box-shadow: 0 3px 18px #0005; }
+.lane-0 { top: 70px; }
+.lane-1 { top: 160px; }
+.lane-2 { top: 250px; }

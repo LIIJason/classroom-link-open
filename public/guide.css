@@ -1,0 +1,164 @@
+.guide-page {
+  --guide-width: 1100px;
+  background: #f1f5f4;
+}
+.guide-wrap {
+  width: min(100% - 44px, var(--guide-width));
+  margin-inline: auto;
+}
+.guide-header {
+  border-bottom: 1px solid var(--line);
+  background: white;
+}
+.guide-header .guide-wrap {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.guide-hero {
+  color: white;
+  background: linear-gradient(90deg, #102e32 16%, #153c3cf2 47%, #27544b99), url('/classroom.jpg') center 42% / cover;
+  padding-block: clamp(35px, 6vw, 75px) clamp(46px, 6vw, 74px);
+}
+.guide-hero h1 {
+  margin-bottom: 14px;
+  font-size: clamp(28px, 5vw, 49px);
+}
+.guide-hero p {
+  max-width: 500px;
+  margin-bottom: 0;
+  color: #eef6ef;
+}
+.guide-content { padding-bottom: 36px; }
+.guide-roles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  position: relative;
+  margin-block: -26px 24px;
+}
+.guide-roles a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 82px;
+  background: white;
+  border: 1px solid #d8e7e0;
+  border-radius: 14px;
+  padding: 13px 17px;
+  box-shadow: 0 8px 24px -18px #143f40a8;
+  text-decoration: none;
+}
+.guide-roles a:hover { border-color: var(--green); }
+.guide-roles strong { font-size: 17px; }
+.guide-roles span:not(.guide-arrow) {
+  grid-column: 1;
+  color: var(--muted);
+  font-size: 14px;
+}
+.guide-arrow {
+  grid-area: 1 / 2 / span 2;
+  color: var(--green);
+  font-size: 20px;
+}
+.guide-chapter {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  margin-bottom: 16px;
+  padding: clamp(18px, 4vw, 34px);
+  scroll-margin-top: 18px;
+}
+.guide-chapter h2 {
+  margin: 0 0 10px;
+  font-size: clamp(21px, 3vw, 28px);
+}
+.guide-chapter header { margin-bottom: 16px; }
+.guide-chapter h3 { font-size: 17px; }
+.guide-chapter p {
+  color: #354f53;
+  margin-bottom: 12px;
+}
+.guide-chapter p:last-child { margin-bottom: 0; }
+.guide-chapter .guide-note {
+  padding: 12px 15px;
+  border-inline-start: 3px solid var(--green);
+  background: var(--mint);
+  border-radius: 6px;
+}
+.guide-start, .guide-with-figure {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(220px, .8fr);
+  gap: clamp(14px, 3vw, 30px);
+  align-items: start;
+}
+.guide-start { align-items: center; }
+.guide-start figure { width: min(100%, 290px); }
+.guide-with-figure { margin-block: 20px; }
+.guide-device-setup { align-items: center; }
+.guide-chapter figure {
+  margin: 0 auto 16px;
+  max-width: 100%;
+  text-align: center;
+}
+.guide-chapter figure a {
+  display: block;
+  padding: 9px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #f3f7f5;
+}
+.guide-chapter img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+  border-radius: 5px;
+}
+.guide-chapter figcaption {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.guide-steps { margin: 0 0 16px; padding-inline-start: 26px; }
+.guide-steps li { padding-inline-start: 5px; }
+.guide-steps li + li { margin-top: 12px; }
+.guide-steps li::marker { color: var(--green); font-weight: 700; }
+.guide-steps strong { display: block; margin-bottom: 2px; }
+.guide-faq details {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0;
+}
+.guide-faq details:last-child { border-bottom: 0; }
+.guide-faq summary { font-weight: 600; }
+.guide-faq details p { padding-top: 8px; }
+.guide-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 18px;
+}
+.workspace-guide .guide-roles {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  margin-block: 0 16px;
+}
+.workspace-guide .guide-roles a { min-height: 48px; }
+.workspace-guide .guide-roles a[aria-current="page"] {
+  background: var(--mint);
+  border-color: var(--green);
+}
+.workspace-guide .guide-chapter header { display: block; margin: 0 0 16px; }
+.workspace-guide .guide-chapter header p { margin-top: 0; }
+@media (max-width: 700px) {
+  .guide-wrap { width: calc(100% - 32px); }
+  .guide-header .brand { font-size: 18px; }
+  .guide-hero { background-image: linear-gradient(115deg, #102e32, #255b50); }
+  .guide-roles, .guide-start, .guide-with-figure { grid-template-columns: minmax(0, 1fr); }
+  .guide-roles { gap: 8px; }
+  .guide-roles a { min-height: 66px; }
+  .guide-start figure { width: min(100%, 290px); }
+  .guide-chapter { border-radius: 14px; }
+}

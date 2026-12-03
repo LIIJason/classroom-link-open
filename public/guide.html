@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#193e35">
+  <title>教室连接使用指南</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/guide.css">
+</head>
+<body class="guide-page">
+  <header class="guide-header">
+    <div class="guide-wrap">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>教室连接</a>
+      <a href="/">返回平台</a>
+    </div>
+  </header>
+  <main>
+    <div class="guide-hero">
+      <div class="guide-wrap">
+        <h1>教室连接使用指南</h1>
+        <p>老师用手机或电脑登录网页，就能查看已获授权班级的实时画面、发送弹幕和语音。教室里的 Windows 一体机安装学生端。</p>
+      </div>
+    </div>
+    <div class="guide-wrap guide-content">
+      <nav class="guide-roles" aria-label="按角色浏览">
+        <a href="#teacher"><strong>我是老师</strong><span>注册、看画面、发通知</span><span class="guide-arrow" aria-hidden="true">→</span></a>
+        <a href="#school"><strong>我是学校管理员</strong><span>开通学校、安装学生端、授权老师</span><span class="guide-arrow" aria-hidden="true">→</span></a>
+      </nav>
+      <article class="guide-chapter guide-start" id="start">
+        <div>
+          <h2>第一次使用，从哪里开始</h2>
+          <p>学校尚未开通时，由负责接入的人在首页点<strong>申请开通学校</strong>。学校审核通过后，申请人就可以用申请时创建的账号管理本校。</p>
+          <p>学校已经开通时，老师向本校学校管理员索取注册链接或二维码。学校管理员审批并授权班级后，就能回首页登录。</p>
+          <p class="guide-note"><strong>上线顺序</strong>　学校通过审核 → 创建班级 → 在教室一体机安装学生端并批准绑定 → 审批老师并授权 → 老师进入班级。</p>
+          <a href="#troubleshooting">遇到问题？查看常见问题 ↓</a>
+        </div>
+        <figure>
+          <a href="/guide-assets/home-login.png"><img src="/guide-assets/home-login.png" width="406" height="472" alt="首页登录表单下方有老师注册、申请开通学校和下载 Windows 学生端" loading="lazy"></a>
+          <figcaption>登录首页的常用入口</figcaption>
+        </figure>
+      </article>
+      <article class="guide-chapter" id="teacher">
+        <header><h2>老师怎么用</h2><p>在手机或电脑的浏览器打开平台。需要发送语音时，请使用 HTTPS 地址，并允许网页使用当前设备的麦克风。</p></header>
+        <ol class="guide-steps">
+          <li><strong>注册并加入学校</strong><p>打开本校注册链接或扫本校二维码，填姓名和账号信息，按页面要求完成验证，点「注册并申请加入」。请学校管理员启用账号并勾选你的班级。</p></li>
+          <li><strong>打开班级查看画面</strong><p>登录后，在「我的班级」点班级卡片。在线时会尝试连接屏幕，可以切换画质。使用「摄像头」或「教室麦克风」需要该设备已授权对应来源。切换到摄像头后，可用下拉框选择镜头。</p></li>
+          <li><strong>发弹幕，发完看结果</strong><p>确认顶部班级，在「班级通知 → 弹幕」输入文字并发送。在「本次发送」查看「学生端已接收」等结果。</p></li>
+        </ol>
+        <figure>
+          <a href="/guide-assets/teacher-watch.png">
+            <picture>
+              <source media="(max-width: 700px)" srcset="/guide-assets/teacher-watch-mobile.png" width="390" height="940">
+              <img src="/guide-assets/teacher-watch.png" width="1200" height="692" alt="教师端已实时连接，可切换屏幕、摄像头与声音，也可以发送班级通知并查看结果" loading="lazy">
+            </picture>
+          </a>
+          <figcaption>进入班级后可以看实时画面和发通知。手机上，通知区在画面下方。图中为合成演示画面。</figcaption>
+        </figure>
+        <div class="guide-with-figure">
+          <div>
+            <h3>录完语音再发送</h3>
+            <p>点「语音 → 开始录音」，录好后点「停止录音」。可以先试听，再点「发送语音给…」。单条最多 60 秒，学生端按接收顺序播放。发送后在「本次发送」查看是否已播放。</p>
+            <p>要听教室里的声音，在画面下方选择「系统声音」或「教室麦克风」。如果出现「点此播放声音」，再点一下。用完点「结束观看」。</p>
+          </div>
+          <figure>
+            <a href="/guide-assets/teacher-voice.png"><img src="/guide-assets/teacher-voice.png" width="324" height="529" alt="语音录制完成后显示试听播放器和发送语音按钮" loading="lazy"></a>
+            <figcaption>录制完成后可试听或重新录音</figcaption>
+          </figure>
+        </div>
+      </article>
+      <article class="guide-chapter" id="school">
+        <header>
+          <h2>学校管理员怎么接入教室</h2>
+          <div class="guide-note">
+            <p><strong>每台要接入的 Windows 教室一体机都需要安装学生端。</strong> 建好班级后，在教室一体机上打开下载页，下载并运行最新版安装包。</p>
+            <a class="button" href="/downloads.html">下载 Windows 学生端</a>
+          </div>
+        </header>
+        <ol class="guide-steps">
+          <li><strong>申请开通并添加班级</strong><p>在首页点「申请开通学校」，填写学校资料和账号信息。平台批准后，登录进入「班级管理」，点「添加班级」，填写班名并保存。</p></li>
+        </ol>
+        <figure>
+          <a href="/guide-assets/school-create.png"><img src="/guide-assets/school-create.png" width="932" height="129" alt="班级管理中填写班级名称并点添加班级" loading="lazy"></a>
+          <figcaption>先在网页创建班级，一体机上才能选到它</figcaption>
+        </figure>
+        <div class="guide-with-figure guide-device-setup">
+          <ol class="guide-steps" start="2">
+            <li><strong>安装学生端并提交接入申请</strong><p>在下载页点「下载 Windows x64 安装包」，运行下载的文件，阅读安装向导的授权说明并按提示完成安装。打开教室连接学生端。</p><p>按学校名称搜索，核对名称和地区，选班级、填设备名称，然后点「提交接入申请」。使用平台标准安装包时，平台地址会自动填写。</p></li>
+          </ol>
+          <figure>
+            <a href="/guide-assets/student-setup.png"><img src="/guide-assets/student-setup.png" width="950" height="753" alt="学生端搜索学校、选学校和班级并提交接入申请" loading="lazy"></a>
+            <figcaption>在教室一体机上完成这一步</figcaption>
+          </figure>
+        </div>
+        <ol class="guide-steps" start="3">
+          <li><strong>回网页批准绑定</strong><p>进「学生端接入」，核对班级和设备，点「批准绑定」。一个班级绑定一台设备。如果换设备，现场核对后点「确认替换旧设备」，旧设备的观看连接会结束。</p></li>
+        </ol>
+        <figure>
+          <a href="/guide-assets/school-device.png"><img src="/guide-assets/school-device.png" width="932" height="217" alt="学生端接入列表显示待批准的一体机和批准绑定按钮" loading="lazy"></a>
+          <figcaption>网页显示「已绑定」「在线」后，即可用授权账号实测</figcaption>
+        </figure>
+        <a href="#school-access">下一步，邀请并授权老师 ↓</a>
+      </article>
+      <article class="guide-chapter" id="school-access">
+        <header><h2>学校管理员怎么授权老师</h2></header>
+        <ol class="guide-steps">
+          <li><strong>发本校邀请</strong><p>打开「老师与权限」，把「本校注册链接」或二维码发给本校老师。</p></li>
+          <li><strong>启用账号，选择班级</strong><p>老师提交注册后，在同一页找到该老师，勾选「启用账号，允许登录」和需要授权的班级，点「保存审批与权限」。</p></li>
+        </ol>
+        <figure>
+          <a href="/guide-assets/school-teacher.png"><img src="/guide-assets/school-teacher.png" width="932" height="211" alt="老师与权限页面可同时勾选启用账号和指定班级，随后保存审批与权限" loading="lazy"></a>
+          <figcaption>只勾选这位老师需要访问的班级</figcaption>
+        </figure>
+        <h3>交付前做一次小测试</h3>
+        <p>请一位获授权老师从网页进入测试班级，确认屏幕、弹幕和语音。需要教室摄像头或麦克风时，按学校安排提前告知现场人员，再由本校学校管理员从一体机的学生端托盘图标进入管理并验证身份，保存相应媒体权限。Windows 也需允许设备访问，共享期间可从托盘图标查看共享状态。</p>
+        <p>管理设备时看「设备诊断」，核对在线状态、版本和连接方式。查看谁在何时访问了哪个班级，进「观看审计」。</p>
+      </article>
+      <article class="guide-chapter guide-faq" id="troubleshooting">
+        <header><h2>常见问题</h2></header>
+        <details>
+          <summary>能登录，但「我的班级」里找不到班级</summary>
+          <p>先确认你加入了正确的学校，请本校学校管理员在「老师与权限」勾选该班级并保存，再刷新网页。</p>
+        </details>
+        <details>
+          <summary>班级显示「待绑定」或「离线」</summary>
+          <p>待绑定时，请学校管理员先看「学生端接入」是否有待批准申请。离线时，检查一体机是否已开机并登录 Windows、网络是否正常、学生端是否运行。恢复在线后，老师可点「重新连接」。</p>
+        </details>
+        <details>
+          <summary>有画面但没声音，或者摄像头不能点</summary>
+          <p>先确认选对了「系统声音」或「教室麦克风」。前者来自一体机正在播放的内容，后者来自现场麦克风。浏览器出现「点此播放声音」时请点击。摄像头、教室麦克风还需要本机有对应设备，且学生端和 Windows 都已授予访问权限。</p>
+        </details>
+        <details>
+          <summary>右上方显示「直连」或「中继」是什么意思</summary>
+          <p>直连是老师端与一体机之间直接传输画面。中继是在两端无法建立直连时由服务器转发，仍可观看。如果画面卡顿，可以先切换到「流畅」。</p>
+        </details>
+        <details>
+          <summary>注册需要验证码，或忘记了密码</summary>
+          <p>注册页出现邮箱验证时，按屏幕提示获取验证码。如果未收到，核对地址并查看垃圾邮件，仍未收到可联系本校学校管理员。忘记密码时，可从首页点「忘记密码？」并使用账号已验证的邮箱。</p>
+        </details>
+      </article>
+      <nav class="guide-footer" aria-label="更多帮助">
+        <a href="/">返回登录</a>
+        <a href="/downloads.html">下载学生端</a>
+      </nav>
+    </div>
+  </main>
+</body>
+</html>

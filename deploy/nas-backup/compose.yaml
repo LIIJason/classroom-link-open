@@ -1,0 +1,14 @@
+services:
+  classroom-nas-backup:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    environment:
+      BACKUP_SSH_TARGET: "${BACKUP_SSH_TARGET:?Set the backup SSH user and host}"
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./config:/config:ro
+      - ./backups:/backups

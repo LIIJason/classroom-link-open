@@ -1,0 +1,71 @@
+{
+  "name": "classroom-platform",
+  "version": "0.4.12",
+  "private": true,
+  "description": "多学校教室屏幕与通知平台",
+  "main": "student/main.cjs",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.13.0 <25"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "check": "node scripts/check.js",
+    "student": "electron .",
+    "build:student": "node scripts/build-student.js",
+    "test:browser": "node --test tests/browser.test.js",
+    "build:signed": "node scripts/build-signed.js",
+    "release:create": "node scripts/create-release.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "otpauth": "9.6.0",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.65.1"
+  },
+  "pnpm": {
+    "ignoredBuiltDependencies": [
+      "electron-winstaller"
+    ]
+  },
+  "build": {
+    "appId": "cn.classroom.link.student",
+    "beforePack": "scripts/build-firewall-helper.cjs",
+    "productName": "教室连接学生端",
+    "directories": {
+      "output": "student/release"
+    },
+    "files": [
+      "student/*.cjs",
+      "student/*.js",
+      "student/*.html",
+      "student/*.css",
+      "student/*.ps1",
+      "public/styles.css",
+      "package.json",
+      "public/quality.js",
+      "public/release-key.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "executableName": "ClassroomStudent",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "runAfterFinish": true,
+      "include": "build/installer.nsh"
+    },
+    "artifactName": "ClassroomStudent-Setup-${version}-${arch}.${ext}"
+  }
+}

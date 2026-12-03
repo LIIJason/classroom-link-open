@@ -1,0 +1,8 @@
+.student-main { max-width: 680px; padding: 35px 24px; margin: auto; }
+.student-main [hidden] { display: none !important; }
+.student-main > .brand { margin-bottom: 40px; }
+.student-main h1 { font-size: 30px; }
+.student-main form { display: grid; gap: 16px; }
+.student-main .inline-form { display: flex; margin-bottom: 20px; }
+#error { color: #a03e32; }
+#binding-details { font-size: 18px; }
