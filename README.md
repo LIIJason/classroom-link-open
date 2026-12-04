@@ -4,6 +4,26 @@
 
 源码采用 [Apache-2.0 许可证](LICENSE)。安装、使用和改进建议可在本项目 GitHub 仓库的 Issues 提交。
 
+## 使用截图
+
+### 老师观看与发送弹幕
+
+打开获授权的班级，即可观看教室屏幕，并在右侧发送弹幕。
+
+![老师端正在观看示例班级，右侧显示弹幕编辑框和发送记录](public/guide-assets/teacher-watch.png)
+
+### Windows 学生端申请绑定
+
+在学生端搜索学校、选择班级并提交接入申请，再由学校管理员批准。
+
+![学生端已选中示例学校和七年级一班，准备提交接入申请](public/guide-assets/student-setup.png)
+
+### 录制并发送语音
+
+录完后可以先试听，再把语音发送到班级。
+
+![老师端语音面板显示试听控件和发送按钮](public/guide-assets/teacher-voice.png)
+
 ## 本地运行
 
 使用 Node.js 24，首次安装依赖后下载 Electron 运行时。
