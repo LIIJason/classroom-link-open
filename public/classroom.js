@@ -154,6 +154,7 @@ export function mountClassroom(classroom, notify) {
         publishRoute('connecting');
       } else if (['failed', 'disconnected'].includes(state)) {
         publishRoute('connecting');
+        directProbe.observe('connecting', watchId);
         problem('画面连接中断');
       }
     };
@@ -376,7 +377,12 @@ export function mountClassroom(classroom, notify) {
           }
         }
       }
-    } catch { if(peer===currentPeer && currentPeer?.connectionState==='connected')publishRoute('unknown'); }
+    } catch {
+      if (peer === currentPeer && currentPeer?.connectionState === 'connected') {
+        publishRoute('unknown');
+        directProbe.observe('unknown', watchId);
+      }
+    }
     if (!disposed) later(sampleVideo, 2000);
   }
   later(sampleVideo, 2000);

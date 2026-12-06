@@ -1,6 +1,7 @@
 import { selectedRoute } from './watch-route.js';
 
 const RELAY_WAIT_MS = 90_000;
+const ROUTE_STATS_GRACE_MS = 6_000;
 const RETRY_COOLDOWN_MS = 120_000;
 const PROBE_TIMEOUT_MS = 15_000;
 
@@ -8,6 +9,7 @@ const PROBE_TIMEOUT_MS = 15_000;
 export function createDirectProbe({ send, promote, now = Date.now }) {
   let enabled = false;
   let relaySince = null;
+  let unknownSince = null;
   let nextAttempt = 0;
   let pending = null;
 
@@ -27,7 +29,7 @@ export function createDirectProbe({ send, promote, now = Date.now }) {
 
   function request(watchId, networkChanged = false) {
     const time = now();
-    if (!enabled || !watchId || relaySince === null || pending || time < nextAttempt ||
+    if (!enabled || !watchId || relaySince === null || unknownSince !== null || pending || time < nextAttempt ||
       (!networkChanged && time - relaySince < RELAY_WAIT_MS)) return;
     const probe = { id: crypto.randomUUID(), watchId, candidates: [], tracks: [] };
     pending = probe;
@@ -116,12 +118,20 @@ export function createDirectProbe({ send, promote, now = Date.now }) {
   return {
     setEnabled(value) { enabled = value; },
     observe(route, watchId) {
+      const time = now();
+      if (route === 'unknown' && relaySince !== null) {
+        unknownSince ??= time;
+        if (time - unknownSince >= ROUTE_STATS_GRACE_MS) relaySince = null;
+        return;
+      }
+      if (unknownSince !== null && time - unknownSince >= ROUTE_STATS_GRACE_MS) relaySince = null;
+      unknownSince = null;
       if (route !== 'relay') {
         relaySince = null;
         if (route === 'direct' && !pending?.promoting) finish('cancel');
         return;
       }
-      relaySince ??= now();
+      relaySince ??= time;
       request(watchId);
     },
     networkChanged(watchId) { request(watchId, true); },
@@ -130,6 +140,7 @@ export function createDirectProbe({ send, promote, now = Date.now }) {
       finish();
       enabled = false;
       relaySince = null;
+      unknownSince = null;
       nextAttempt = 0;
     },
   };

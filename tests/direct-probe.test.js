@@ -62,3 +62,23 @@ test('没有探测结果时撤销探测，保持原观看且不立即重试', t 
   probe.networkChanged('watch-a');
   assert.equal(sent.length, 2);
 });
+
+test('5G 线路统计短暂缺报后恢复中继，保留探测计时', t => {
+  let time = 10_546;
+  const sent = [];
+  const probe = createDirectProbe({ send: message => sent.push(message), promote() {}, now: () => time });
+  t.after(() => probe.reset());
+  probe.setEnabled(true);
+  probe.observe('relay', 'watch-a');
+
+  time = 80_819;
+  probe.observe('unknown', 'watch-a');
+  probe.networkChanged('watch-a');
+  assert.equal(sent.length, 0);
+  time = 82_827;
+  probe.observe('relay', 'watch-a');
+  assert.equal(sent.length, 0);
+  time = 100_546;
+  probe.observe('relay', 'watch-a');
+  assert.deepEqual(sent.map(message => message.action), ['start']);
+});
