@@ -7,11 +7,18 @@ import { authorizedClassroom } from './teachers.js';
 import { qualityModes } from '../public/quality.js';
 import { createHostSampler, startLoadGuard } from './load-guard.js';
 
+const DIRECT_PROBE_REPORT_TTL_MS = 30 * 60_000;
+const viewerProbeFailures = new Set([
+  'signaling-incomplete', 'candidates-missing', 'connectivity-failed', 'route-unconfirmed',
+  'video-not-ready', 'switch-unconfirmed', 'probe-error',
+]);
+
 export function createRealtimeHub(server, database, options = {}) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
   const devices = new Map();
   const viewers = new Map();
   const watches = new Map();
+  const directProbeReports = new Map();
   const restorations = new Set();
   const platformLimit = database.prepare('SELECT max_watches FROM platform_watch_limit WHERE id=1');
   function currentWatchLimit() {
@@ -47,6 +54,15 @@ export function createRealtimeHub(server, database, options = {}) {
 
   function send(connection, message) {
     if (connection?.readyState === WebSocket.OPEN) connection.send(JSON.stringify(message));
+  }
+  function recordDirectProbe(watch, result) {
+    directProbeReports.set(watch.deviceId, { result, at: Date.now() });
+  }
+  function reportUnsupportedProbe(watch) {
+    if (watch.route === 'relay' && watch.directProbe === false && !watch.reportedProbeUnsupported) {
+      watch.reportedProbeUnsupported = true;
+      recordDirectProbe(watch, 'unsupported-student');
+    }
   }
   function endWatch(id, reason = '观看已结束') {
     const watch = watches.get(id);
@@ -152,6 +168,7 @@ export function createRealtimeHub(server, database, options = {}) {
       }
       watch.route = message.route;
       watch.routeAt = Date.now();
+      reportUnsupportedProbe(watch);
       return;
     }
     if (message.type === 'watch-probe') {
@@ -161,7 +178,11 @@ export function createRealtimeHub(server, database, options = {}) {
       const target = devices.get(watch.deviceId);
       if (!device && action === 'start') {
         if (!watch.directProbe || watch.route !== 'relay' || now < (watch.nextProbeAt ?? 0) ||
-          target?.readyState !== WebSocket.OPEN || (guard && guard.status().level !== 'normal')) return;
+          target?.readyState !== WebSocket.OPEN) return;
+        if (guard && guard.status().level !== 'normal') {
+          recordDirectProbe(watch, 'server-protection');
+          return;
+        }
         watch.probe = { id: probeId, until: now + 20_000 };
         watch.nextProbeAt = now + 60_000;
         const start = { type: 'watch-probe', action, watchId: message.watchId, probeId,
@@ -173,6 +194,10 @@ export function createRealtimeHub(server, database, options = {}) {
       if (watch.probe?.id !== probeId) return;
       const result = { type: 'watch-probe', action, watchId: message.watchId, probeId };
       if (action === 'cancel') {
+        if (now <= watch.probe.until) {
+          if (device) recordDirectProbe(watch, 'student-cancelled');
+          else if (viewerProbeFailures.has(message.reason)) recordDirectProbe(watch, message.reason);
+        }
         watch.probe = null;
         send(device ? watch.viewer : target, result);
       } else if (!device && now <= watch.probe.until && target?.readyState === WebSocket.OPEN) {
@@ -180,6 +205,7 @@ export function createRealtimeHub(server, database, options = {}) {
           watch.probe.promoting = true;
           send(watch.viewer, result);
         } else if (action === 'switch' && watch.probe.promoting) {
+          recordDirectProbe(watch, 'switched');
           watch.activeProbeId = probeId;
           watch.probe = null;
           send(target, { ...result, action: 'promote' });
@@ -202,6 +228,7 @@ export function createRealtimeHub(server, database, options = {}) {
     if (device && message.type === 'media-devices') {
       if (!Array.isArray(message.cameras) || message.cameras.length > 32 || message.cameras.some((camera) => !camera || typeof camera.id !== 'string' || camera.id.length > 256 || typeof camera.label !== 'string' || camera.label.length > 160) || typeof message.microphoneAllowed !== 'boolean' || typeof message.cameraAllowed !== 'boolean') throw new HttpError(400, '无效媒体设备列表');
       watch.directProbe = message.directProbe === true;
+      reportUnsupportedProbe(watch);
       send(watch.viewer, { type: 'media-devices', watchId: message.watchId, cameras: message.cameras, microphoneAllowed: message.microphoneAllowed, cameraAllowed: message.cameraAllowed, directProbe: watch.directProbe });
       return;
     }
@@ -287,6 +314,9 @@ export function createRealtimeHub(server, database, options = {}) {
     for (const [id, watch] of watches) {
       try { validWatch(watch); } catch { endWatch(id, '访问权限或设备状态已变更'); }
     }
+    for (const [id, report] of directProbeReports) {
+      if (Date.now() - report.at >= DIRECT_PROBE_REPORT_TTL_MS) directProbeReports.delete(id);
+    }
     for (const [connection, viewer] of viewers) if (!sessionUser(database, viewer.request)) connection.close(4003, '登录已失效');
     database.prepare("UPDATE messages SET status = 'unknown', audio = NULL WHERE status = 'pending' AND created_at < ?").run(Date.now() - 20_000);
     database.prepare('DELETE FROM messages WHERE created_at < ?').run(Date.now() - 24 * 60 * 60 * 1000);
@@ -294,6 +324,10 @@ export function createRealtimeHub(server, database, options = {}) {
   heartbeat.unref();
   return {
     schoolWatchCount(id) { return [...watches.values()].filter(watch=>watch.schoolId===id).length; },
+    recentDirectProbe(id) {
+      const report = directProbeReports.get(id);
+      return report && Date.now() - report.at < DIRECT_PROBE_REPORT_TTL_MS ? report : null;
+    },
     viewingRoutes() {
       const routes=new Map();
       for(const watch of watches.values()){
@@ -338,7 +372,7 @@ export function createRealtimeHub(server, database, options = {}) {
       connection.send(JSON.stringify(message), (error) => { if (error) onError?.(); });
       return true;
     },
-    invalidateDevices(ids) { for (const id of ids) { closeDeviceWatches(id); devices.get(id)?.close(4003, '设备绑定已替换'); } },
+    invalidateDevices(ids) { for (const id of ids) { directProbeReports.delete(id); closeDeviceWatches(id); devices.get(id)?.close(4003, '设备绑定已替换'); } },
     invalidateClassroom(classroomId) { for (const [id, watch] of watches) if (watch.classroomId === classroomId) endWatch(id, '班级已停用或删除'); },
     invalidateUser(id) {
       for (const [watchId, watch] of watches) if (watch.userId === id) endWatch(watchId, '班级授权已更新');

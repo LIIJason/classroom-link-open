@@ -113,6 +113,29 @@ test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断�
   assert.deepEqual((await other('/diagnostics')).body.devices,[]);
   assert.equal((await other('/diagnostics')).body.schools.length,1);
 
+  send(student,{type:'media-devices',watchId:b.watchId,directProbe:true,cameraAllowed:false,microphoneAllowed:false,cameras:[]});
+  await b.ws.next('media-devices');
+  const probeId = randomUUID();
+  send(b.ws,{type:'watch-probe',action:'start',watchId:b.watchId,probeId});
+  await b.ws.next('watch-probe');
+  await student.next('watch-probe');
+  const foreignProbe=await connect(t,origin,{Cookie:other.cookie,Origin:origin});
+  send(foreignProbe,{type:'watch-probe',action:'cancel',watchId:b.watchId,probeId,reason:'video-not-ready'});
+  assert.match((await foreignProbe.next('error')).message,/无权/);
+  send(b.ws,{type:'watch-probe',action:'cancel',watchId:b.watchId,probeId,reason:'connectivity-failed',address:'2001:db8::1'});
+  assert.deepEqual(await student.next('watch-probe'),{type:'watch-probe',action:'cancel',watchId:b.watchId,probeId});
+  const probeReport=(await admin('/diagnostics')).body.devices[0].directProbe;
+  assert.deepEqual(probeReport,{result:'connectivity-failed',at:probeReport.at});
+  assert.deepEqual(await routes(admin),['direct','relay']);
+  assert.deepEqual((await admin(`/diagnostics/${device.id}/export`)).body.directProbe,probeReport);
+  const report = await fetch(origin+'/api/devices/heartbeat',{
+    method:'POST',headers:{Authorization:'Bearer '+device.token,'Content-Type':'application/json','X-Classroom-Request':'1'},
+    body:JSON.stringify({version:'0.4.0',os:'Windows 11',arch:'x64',microphoneAllowed:false,cameraAllowed:false,lastError:'none',
+      cameraCount:null,microphoneCount:null,cpuPercent:null,memoryFreeMB:null,uptimeSeconds:null,updateStatus:'idle',
+      network:{ipv6:'default-route-ignored',checkedAt:Date.now()}}),
+  });
+  assert.equal(report.status,200);
+
   const {chromium}=await import('playwright');
   const browser=await chromium.launch({channel:process.platform==='win32'?'msedge':undefined});
   t.after(()=>browser.close());
@@ -128,6 +151,8 @@ test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断�
   await page.setViewportSize({width:360,height:780});
   await page.getByText('直连 1',{exact:true}).click();
   await page.locator('dialog[open]').getByText('观看连接 2').waitFor();
+  await page.locator('dialog[open]').getByText('直连检查未建立连接').waitFor();
+  await page.locator('dialog[open]').getByText('Windows 忽略 IPv6 默认路由',{exact:true}).last().waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.getByRole('button',{name:'关闭'}).click();
   await page.screenshot({path:'.data/qa/diagnostics-small.png'});

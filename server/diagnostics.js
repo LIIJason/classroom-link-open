@@ -84,7 +84,7 @@ export function diagnosticsRoutes(db,hub) {
       const diagnostics=report_json?{...JSON.parse(report_json),receivedAt:received_at,stale:Date.now()-received_at>120000}:null;
       const online=hub.isOnline(row.id), step=latest.get(row.id);
       const update=step?{...step,...releaseProgress({version:step.version},{...step,eligible:true},diagnostics,online)}:null;
-      return {...row,online,diagnostics,update,routes:routes.get(row.id)??[]};
+      return {...row,online,diagnostics,update,routes:routes.get(row.id)??[],directProbe:hub.recentDirectProbe(row.id)};
     })});
   });
   router.get('/diagnostics/:id/export',(request,response)=>{
@@ -92,7 +92,7 @@ export function diagnosticsRoutes(db,hub) {
     const device=db.prepare('SELECT d.id,c.school_id AS schoolId,c.name AS classroomName,s.name AS schoolName FROM devices d JOIN classrooms c ON c.id=d.classroom_id JOIN schools s ON s.id=c.school_id WHERE d.id=?').get(request.params.id);
     if(!device || user.role==='school_admin' && device.schoolId!==user.schoolId)throw new HttpError(404,'设备不存在');
     recordAudit(db,user,{id:device.schoolId,name:device.schoolName},'diagnostics-export',{deviceId:device.id});
-    response.set('Content-Disposition','attachment; filename="device-diagnostics.json"').json({exportedAt:Date.now(),device,online:hub.isOnline(device.id),diagnostics:reportFor(db,device.id),scope:'Software and device health only; no audio, video, credentials, addresses, user names or process lists.'});
+    response.set('Content-Disposition','attachment; filename="device-diagnostics.json"').json({exportedAt:Date.now(),device,online:hub.isOnline(device.id),diagnostics:reportFor(db,device.id),directProbe:hub.recentDirectProbe(device.id),scope:'Software and device health only; no audio, video, credentials, addresses, user names or process lists.'});
   });
   router.get('/school/update-settings',(request,response)=>{
     const user=requireRole(request,'school_admin');

@@ -15,6 +15,19 @@ const ipv6Labels={
   unreachable:'未能连接公网 IPv6 测试地址',
   unknown:'暂未能完成检查',
 };
+const directProbeLabels={
+  'signaling-incomplete':'探测信令未完成',
+  'candidates-missing':'探测期间未收齐直连候选地址',
+  'connectivity-failed':'直连检查未建立连接',
+  'route-unconfirmed':'无法确认连接已走直连',
+  'video-not-ready':'直连已建立，尚未收到可播放画面',
+  'switch-unconfirmed':'未能确认画面切换',
+  'probe-error':'直连探测出错',
+  'student-cancelled':'学生端结束了本次探测',
+  'server-protection':'服务器保护期间暂缓探测',
+  'unsupported-student':'当前学生端未报告支持后台重试',
+  switched:'已切换到直连',
+};
 function recentSoftwareEvents(report){
   if(!report)return '';
   const lines=[];
@@ -62,6 +75,8 @@ function detail(d){
     <div class="routebox"><div class="between"><h3>当前观看线路</h3>共 ${d.routes.length} 路</div>
       <div class="route-share" aria-hidden="true">${d.routes.slice().sort().map(r=>`<i data-route="${r}"></i>`).join('')}</div>${routes(d)}</div>
     ${d.routes.map((type,n)=>kv('观看连接 '+(n+1),badge(type))).join('')}
+    ${kv('最近直连探测',directProbeLabels[d.directProbe?.result]??'暂无结果')}
+    ${d.directProbe?`<small>${formatTime(d.directProbe.at)}</small>`:''}
     <h3>网络自检</h3>
     ${kv('公网 IPv6',ipv6Labels[r?.network?.ipv6]??'尚未上报')}
     ${r?.network?`<small>${formatTime(r.network.checkedAt)}${r.stale?' · 上报已过期':''}</small>`:''}
