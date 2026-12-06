@@ -7,9 +7,18 @@ import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {setup} from './helpers.js';
 import {releaseProgress,readyForPilot} from '../server/release-progress.js';
+import {sanitizeReport} from '../server/diagnostics.js';
 const {verifyRelease}=createRequire(import.meta.url)('../student/release-trust.cjs');
 const {downloadRelease,updateWindow,verifyUpdatePlan,createUpdater}=createRequire(import.meta.url)('../student/updater.cjs');
 const report={version:'0.4.0',os:'Windows 10',arch:'x64',microphoneAllowed:true,cameraAllowed:false,lastError:'device-busy',cameraCount:2,microphoneCount:1,cpuPercent:12.3,memoryFreeMB:2048,uptimeSeconds:50,updateStatus:'idle'};
+
+test('网络自检只保留状态和检查时间，兼容旧版及无法识别的新状态', () => {
+  const checkedAt = Date.now();
+  const network = { ipv6: 'default-route-ignored', checkedAt };
+  assert.deepEqual(sanitizeReport({...report, network: {...network, ip: '2001:db8::1', routes: ['::/0'], interface: 'Wi-Fi'}}).network, network);
+  assert.equal(sanitizeReport(report).network, undefined);
+  assert.equal(sanitizeReport({...report, network: {...network, ipv6: 'arbitrary'}}).network, undefined);
+});
 
 test('诊断只存白名单、跨校隔离、旧版未知，上报与学校更新策略按权限校验',async t=>{
   const {school,client,platform,origin}=await setup(t);
@@ -20,14 +29,18 @@ test('诊断只存白名单、跨校隔离、旧版未知，上报与学校更�
   assert.equal((await admin('/diagnostics')).body.devices[0].diagnostics,null);
   const post=body=>fetch(origin+'/api/devices/heartbeat',{method:'POST',headers:{Authorization:`Bearer ${device.token}`,'Content-Type':'application/json','X-Classroom-Request':'1'},body:JSON.stringify(body)});
   assert.equal((await post({...report,cameraCount:100})).status,400);
-  assert.equal((await post({...report,password:'never-store',cameraNames:['private-camera'],ip:'10.0.0.1'})).status,200);
+  const network = {ipv6:'default-route-ignored',checkedAt:Date.now()};
+  assert.equal((await post({...report,password:'never-store',cameraNames:['private-camera'],ip:'10.0.0.1',network:{...network,ip:'10.0.0.1'}})).status,200);
   assert.equal((await post(report)).status,429);
   const data=(await admin('/diagnostics')).body.devices[0];assert.equal(data.diagnostics.version,'0.4.0');
+  assert.deepEqual(data.diagnostics.network,network);
   assert.equal(JSON.stringify(data).includes('never-store'),false);assert.equal(JSON.stringify(data).includes('private-camera'),false);
   assert.equal((await foreign('/diagnostics')).body.devices.length,0);
   assert.equal((await foreign(`/diagnostics/${device.id}/export`)).status,404);
   assert.equal((await platform('/diagnostics')).body.devices.length,1);
-  assert.equal((await admin(`/diagnostics/${device.id}/export`)).status,200);
+  const exported=await admin(`/diagnostics/${device.id}/export`);
+  assert.equal(exported.status,200);
+  assert.deepEqual(exported.body.diagnostics.network,network);
   assert.equal((await platform('/school/update-settings',{automatic:true,startHour:20,endHour:6})).status,403);
   assert.equal((await admin('/school/update-settings')).body.automatic,0);
   assert.equal((await admin('/school/update-settings',{automatic:true,startHour:20,endHour:6})).status,200);

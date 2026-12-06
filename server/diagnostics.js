@@ -7,6 +7,7 @@ import {releaseProgress,stableReport} from './release-progress.js';
 const errors=['none','permission-denied','device-missing','device-busy','constraints','device-ended','media-connection','capture-failed','network','server-unavailable','renderer-crashed'];
 const updateErrors=['none','network','signature','hash','disk','busy','installer','startup','rollback','unsupported'];
 const versionPattern=/^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+const ipv6Statuses = ['reachable', 'no-global-address', 'default-route-ignored', 'unreachable', 'unknown'];
 const validTime=value=>Number.isSafeInteger(value)&&value>0&&value<=Date.now()+86400000;
 function sanitizeStartup(value){
   if(!value||!['ready','failed','starting'].includes(value.status)||!['data','windows','tray','ready'].includes(value.stage)||typeof value.version!=='string'||!versionPattern.test(value.version)||!validTime(value.at))return null;
@@ -18,6 +19,9 @@ export function sanitizeReport(body) {
   if(!['Windows 10','Windows 11','Windows','Linux','macOS','unknown'].includes(body.os) || !['x64','arm64','ia32','unknown'].includes(body.arch))throw new HttpError(400,'无效设备系统');
   if(typeof body.microphoneAllowed!=='boolean' || typeof body.cameraAllowed!=='boolean' || !errors.includes(body.lastError))throw new HttpError(400,'无效设备状态');
   const result={version:body.version,os:body.os,arch:body.arch,microphoneAllowed:body.microphoneAllowed,cameraAllowed:body.cameraAllowed,lastError:body.lastError};
+  if (ipv6Statuses.includes(body.network?.ipv6) && validTime(body.network?.checkedAt)) {
+    result.network = { ipv6: body.network.ipv6, checkedAt: body.network.checkedAt };
+  }
   for(const [name,max] of Object.entries({cameraCount:32,microphoneCount:32,cpuPercent:100,memoryFreeMB:1048576,uptimeSeconds:315360000})) {
     const value=body[name];
     if(value!==null && (!Number.isFinite(value)||value<0||value>max))throw new HttpError(400,'设备指标超出范围');

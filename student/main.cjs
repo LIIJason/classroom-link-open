@@ -229,6 +229,7 @@ async function requestApi(route, body, authenticated = false) {
 }
 let polling = false;
 async function poll() {
+  if (!quitting && settings.encryptedToken) diagnostics?.refreshNetwork();
   if (!settings.encryptedToken || polling || quitting || Date.now()<nextPollAt) return;
   polling = true;
   const expectedToken = settings.encryptedToken;

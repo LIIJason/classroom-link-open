@@ -8,6 +8,13 @@ const startupStages={data:'读取本地数据',windows:'加载窗口',tray:'初�
 const updateResults={updated:'升级成功','rolled-back':'已回退',failed:'升级失败'};
 const updateErrors={network:'网络错误',signature:'签名校验失败',hash:'文件校验失败',disk:'磁盘空间不足',busy:'设备忙或暂不允许安装',installer:'安装器失败',startup:'新版启动失败',rollback:'回退失败',unsupported:'当前环境不支持'};
 const dateText=value=>escape(new Date(value).toLocaleString('zh-CN'));
+const ipv6Labels={
+  reachable:'IPv6 公网测试通过',
+  'no-global-address':'未发现公网 IPv6 地址',
+  'default-route-ignored':'Windows 忽略 IPv6 默认路由',
+  unreachable:'未能连接公网 IPv6 测试地址',
+  unknown:'暂未能完成检查',
+};
 function recentSoftwareEvents(report){
   if(!report)return '';
   const lines=[];
@@ -30,6 +37,7 @@ export function issueFor({diagnostics:r,update:u}){
     if(event.status==='rolled-back')return labels[event.status];
     if(event.status==='failed')return updateErrors[event.error]??'更新失败';
   }
+  if (!r?.stale && r?.network?.ipv6 === 'default-route-ignored') return ipv6Labels['default-route-ignored'];
   return '';
 }
 const badge=(type,n='')=>`<b class="route" data-route="${type}">${routeNames[type]} ${n}</b>`;
@@ -54,6 +62,9 @@ function detail(d){
     <div class="routebox"><div class="between"><h3>当前观看线路</h3>共 ${d.routes.length} 路</div>
       <div class="route-share" aria-hidden="true">${d.routes.slice().sort().map(r=>`<i data-route="${r}"></i>`).join('')}</div>${routes(d)}</div>
     ${d.routes.map((type,n)=>kv('观看连接 '+(n+1),badge(type))).join('')}
+    <h3>网络自检</h3>
+    ${kv('公网 IPv6',ipv6Labels[r?.network?.ipv6]??'尚未上报')}
+    ${r?.network?`<small>${formatTime(r.network.checkedAt)}${r.stale?' · 上报已过期':''}</small>`:''}
     ${u?`<h3>最近升级 · ${escape(u.version)}</h3>${kv('进度',labels[u.status]??'待确认')}
       ${[['确认下载',u.downloadedAt],['请求安装',u.installingAt],['确认运行',u.confirmedAt]].filter(x=>x[1]).map(([l,at])=>kv(l,formatTime(at))).join('')}`:''}
     <h3>最后上报</h3>${r?`<small>${formatTime(r.receivedAt)}${r.stale?' · 已过期':''}</small>
