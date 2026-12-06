@@ -53,7 +53,9 @@ test('实际学生端绑定、'+(synthetic?'合成画面和声音':'Windows画�
   await control.screenshot({ path: '.data/qa/student-bound.png' });
   await electron.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) window.webContents.setAudioMuted(true); });
   if(synthetic) await control.evaluate(()=>{
+    window.testDisplayCaptures = 0;
     navigator.mediaDevices.getDisplayMedia=async({audio})=>{
+      window.testDisplayCaptures++;
       const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
       const stream=canvas.captureStream(10);
       const frame=setInterval(()=>{ctx.fillStyle='#446644';ctx.fillRect(0,0,300,150);
@@ -71,14 +73,67 @@ test('实际学生端绑定、'+(synthetic?'合成画面和声音':'Windows画�
   const context = await browser.newContext({ permissions: ['microphone'] });
   await context.addCookies([{ name: 'classroom_session', value: administrator.cookie.slice('classroom_session='.length), url: origin, httpOnly: true, sameSite: 'Strict' }]);
   const page = await context.newPage();
+  if (synthetic) await page.addInitScript(() => {
+    const Peer = window.RTCPeerConnection;
+    window.testPeers = [];
+    window.RTCPeerConnection = class extends Peer {
+      constructor(configuration) {
+        super(configuration);
+        window.testPeers.push(this);
+      }
+      async getStats() {
+        const stats = await super.getStats();
+        if (this !== window.testRelayPeer) return stats;
+        // Simulate the primary reporting TURN while keeping the probe's native ICE and video.
+        const report = new Map(stats);
+        const transport = [...report.values()].find(item => item.selectedCandidatePairId);
+        const pair = report.get(transport?.selectedCandidatePairId);
+        if (pair) report.set(pair.localCandidateId, { candidateType: 'relay' });
+        return report;
+      }
+      async setRemoteDescription(description) {
+        if (window.testRejectProbe && window.testRelayPeer !== this) throw new Error('模拟直连协商失败');
+        return super.setRemoteDescription(description);
+      }
+    };
+  });
+  async function tryDirect(reject) {
+    const captureCount = await control.evaluate(() => window.testDisplayCaptures);
+    await page.evaluate(reject => {
+      window.testRelayPeer = window.testPeers.at(-1);
+      window.testRelayStream = document.querySelector('#screen-video').srcObject;
+      window.testRejectProbe = reject;
+      window.testPeerCount = window.testPeers.length;
+    }, reject);
+    await page.locator('#route[data-route="relay"]').waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.waitForFunction(() => window.testPeers.length > window.testPeerCount);
+    if (reject) {
+      await page.waitForFunction(() => window.testPeers.at(-1).connectionState === 'closed');
+      assert.equal(await page.evaluate(() => window.testRelayPeer.connectionState === 'connected' &&
+        document.querySelector('#screen-video').srcObject === window.testRelayStream), true);
+    } else {
+      await page.locator('#route[data-route="direct"]').waitFor();
+      await page.waitForFunction(() => window.testRelayPeer.connectionState === 'closed' &&
+        document.querySelector('#screen-video').readyState >= 2 &&
+        document.querySelector('#screen-video').srcObject !== window.testRelayStream);
+    }
+    assert.equal(await control.evaluate(() => window.testDisplayCaptures), captureCount);
+    await page.evaluate(() => { window.testRelayPeer = null; window.testRejectProbe = false; });
+  }
   await page.goto(`${origin}/#classroom/${classroom.id}`);
   await page.waitForFunction(() => {
     const video = document.querySelector('#screen-video');
     return video?.readyState >= 2 && video.videoWidth > 0;
   }, undefined, { timeout: 25_000 });
+  if (synthetic) await tryDirect(true);
   await page.getByLabel('接收系统声音').check();
   await page.waitForFunction(()=>document.querySelector('#remote-system-audio')?.srcObject);
   assert.equal(await page.locator('#remote-system-audio').evaluate((audio) => audio.srcObject.getAudioTracks().length), 1);
+  if (synthetic) {
+    await tryDirect(false);
+    assert.equal(await page.locator('#remote-system-audio').evaluate(audio => audio.srcObject?.getAudioTracks().length), 1);
+  }
   await page.getByLabel('通知内容').fill('课堂通知 <测试>');
   await page.getByRole('button', { name: '发送弹幕', exact: true }).click();
   const overlay = electron.windows().find((window) => window.url().endsWith('/student/overlay.html'));

@@ -2,6 +2,7 @@ import {selectedRoute,routeNames} from './watch-route.js';
 import {$} from './layout.js';
 import { api } from './api.js';
 import { qualityModes, qualityNames } from './quality.js';
+import { createDirectProbe } from './direct-probe.js';
 
 export function mountClassroom(classroom, notify) {
   const video = document.querySelector('#screen-video');
@@ -68,6 +69,7 @@ export function mountClassroom(classroom, notify) {
   let socket;
   let peer;
   let watchId;
+  let activeProbeId;
   let candidates = [];
   let recorder;
   let microphone;
@@ -76,6 +78,25 @@ export function mountClassroom(classroom, notify) {
   let voice;
   let previewUrl;
   let connectionGeneration = 0;
+  const directProbe = createDirectProbe({
+    send: signal,
+    promote(probe) {
+      const previous = peer;
+      streamRoles = probe.streamRoles ?? {};
+      peer = probe.peer;
+      activeProbeId = probe.id;
+      lastVideoSample = null;
+      candidates = [];
+      bindViewingPeer(peer);
+      for (const player of Object.values(audioPlayers)) { player.pause(); player.srcObject = null; }
+      for (const track of probe.tracks) playTrack(track, peer);
+      publishRoute('direct');
+      previous?.close();
+    },
+  });
+  function networkChanged() {
+    if (peer?.connectionState === 'connected') directProbe.networkChanged(watchId);
+  }
 
   function later(operation, delay) {
     const timer = setTimeout(() => { timers.delete(timer); if (!disposed) operation(); }, delay);
@@ -85,6 +106,8 @@ export function mountClassroom(classroom, notify) {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   }
   function releasePeer() {
+    directProbe.reset();
+    activeProbeId = undefined;
     lastRoute=null;
     if(!disposed){$('#route').textContent=''; delete $('#route').dataset.route; resume.hidden=true;}
     peer?.close();
@@ -96,6 +119,44 @@ export function mountClassroom(classroom, notify) {
     watchId = null;
     lastVideoSample = null;
     statistics.textContent = '';
+  }
+  async function playTrack(event, currentPeer) {
+    if (disposed || peer !== currentPeer) return;
+    const stream = event.streams[0] ?? new MediaStream([event.track]);
+    if (event.track.kind === 'video') {
+      video.srcObject = stream;
+      video.muted = true;
+      try { await video.play(); } catch { if (peer === currentPeer) video.controls = true; }
+      return;
+    }
+    const role = Object.entries(streamRoles).find(([, id]) => id === stream.id)?.[0] ??
+      (Object.keys(streamRoles).length === 0 ? 'system' : undefined);
+    const player = audioPlayers[role];
+    if (player) {
+      player.srcObject = stream;
+      player.muted = !(role === 'system' ? systemSelect : microphoneSelect).checked;
+      try { await player.play(); } catch { if (peer === currentPeer && !disposed && !player.muted) resume.hidden = false; }
+    }
+  }
+  function bindViewingPeer(currentPeer) {
+    currentPeer.onicecandidate = ({ candidate }) => {
+      if (peer === currentPeer && candidate) signal({ type: 'signal', watchId, probeId: activeProbeId, candidate: candidate.toJSON() });
+    };
+    currentPeer.ontrack = event => playTrack(event, currentPeer);
+    currentPeer.onconnectionstatechange = () => {
+      if (disposed || peer !== currentPeer) return;
+      const state = currentPeer.connectionState;
+      if (state === 'connected') {
+        lastGood = { ...selection };
+        restoreOnFailure = false;
+        retry.hidden = true;
+        watchStatus.textContent = '● 实时连接';
+        publishRoute('connecting');
+      } else if (['failed', 'disconnected'].includes(state)) {
+        publishRoute('connecting');
+        problem('画面连接中断');
+      }
+    };
   }
   function connect() {
     const generation = ++connectionGeneration;
@@ -121,37 +182,11 @@ export function mountClassroom(classroom, notify) {
           const currentPeer = new RTCPeerConnection({ iceServers: message.iceServers });
           peer = currentPeer;
           publishRoute('connecting');
-          currentPeer.onicecandidate = (event) => { if (peer===currentPeer && event.candidate) signal({ type: 'signal', watchId, candidate: event.candidate.toJSON() }); };
-          currentPeer.ontrack = async (event) => {
-            if (disposed || peer !== currentPeer) return;
-            const stream = event.streams[0] ?? new MediaStream([event.track]);
-            if (event.track.kind === 'video') {
-              video.srcObject = stream;
-              video.muted = true;
-              try { await video.play(); } catch { if(peer===currentPeer)video.controls=true; }
-            } else {
-              const role = Object.entries(streamRoles).find(([, id]) => id === stream.id)?.[0] ?? (Object.keys(streamRoles).length === 0 ? 'system' : undefined);
-              const player = audioPlayers[role];
-              if (player) {
-                player.srcObject=stream;
-                player.muted=!(role==='system'?systemSelect:microphoneSelect).checked;
-                try{await player.play();}catch{if(peer===currentPeer&&!disposed&&!player.muted)resume.hidden=false;}
-              }
-            }
-          };
-          currentPeer.onconnectionstatechange = () => {
-            if (disposed || peer !== currentPeer) return;
-            const state=currentPeer.connectionState;
-            if(state==='connected'){
-              lastGood={...selection};restoreOnFailure=false;
-              retry.hidden=true;watchStatus.textContent='● 实时连接';
-              publishRoute('connecting');
-            }else if(['failed','disconnected'].includes(state)){
-              publishRoute('connecting');
-              problem('画面连接中断');
-            }
-          };
+          bindViewingPeer(currentPeer);
+        } else if (message.type === 'watch-probe' || (message.type === 'signal' && message.probeId && message.probeId !== activeProbeId)) {
+          await directProbe.handle(message);
         } else if (message.type === 'signal' && peer && message.watchId === watchId) {
+          if (message.probeId !== activeProbeId) return;
           if (message.description) {
             const currentPeer = peer;
             streamRoles = message.streamRoles ?? {};
@@ -159,12 +194,13 @@ export function mountClassroom(classroom, notify) {
             for (const candidate of candidates.splice(0)) await currentPeer.addIceCandidate(candidate);
             const answer = await currentPeer.createAnswer();
             await currentPeer.setLocalDescription(answer);
-            if (peer === currentPeer) signal({ type: 'signal', watchId, description: currentPeer.localDescription.toJSON() });
+            if (peer === currentPeer) signal({ type: 'signal', watchId, probeId: activeProbeId, description: currentPeer.localDescription.toJSON() });
           } else if (message.candidate) {
             if (peer.remoteDescription) await peer.addIceCandidate(message.candidate);
             else candidates.push(message.candidate);
           }
         } else if (message.type === 'media-devices' && message.watchId === watchId) {
+          directProbe.setEnabled(message.directProbe === true);
           const selected = cameraSelect.value;
           cameraSelect.replaceChildren(new Option('默认摄像头', ''));
           for (const camera of message.cameras) cameraSelect.add(new Option(camera.label, camera.id));
@@ -328,7 +364,9 @@ export function mountClassroom(classroom, notify) {
       if (currentPeer && currentPeer.connectionState === 'connected') {
         const stats = await currentPeer.getStats();
         if (peer === currentPeer && !disposed && peer.connectionState==='connected') {
-          publishRoute(selectedRoute(stats));
+          const route = selectedRoute(stats);
+          publishRoute(route);
+          directProbe.observe(route, watchId);
           const inbound = [...stats.values()].find((entry) => entry.type === 'inbound-rtp' && entry.kind === 'video');
           if (inbound && video.videoWidth) {
             const elapsed = lastVideoSample && inbound.timestamp - lastVideoSample.timestamp;
@@ -342,11 +380,15 @@ export function mountClassroom(classroom, notify) {
     if (!disposed) later(sampleVideo, 2000);
   }
   later(sampleVideo, 2000);
+  window.addEventListener('online', networkChanged);
+  navigator.connection?.addEventListener('change', networkChanged);
   connect();
   return () => {
     disposed = true;
     clearTimeout(changeTimer);
     connectionGeneration++;
+    window.removeEventListener('online', networkChanged);
+    navigator.connection?.removeEventListener('change', networkChanged);
     socket?.close();
     releasePeer();
     if (recorder?.state === 'recording') recorder.stop();

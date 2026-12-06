@@ -154,6 +154,39 @@ export function createRealtimeHub(server, database, options = {}) {
       watch.routeAt = Date.now();
       return;
     }
+    if (message.type === 'watch-probe') {
+      const { action, probeId } = message;
+      if (typeof probeId !== 'string' || !/^[a-f0-9-]{36}$/.test(probeId)) return;
+      const now = Date.now();
+      const target = devices.get(watch.deviceId);
+      if (!device && action === 'start') {
+        if (!watch.directProbe || watch.route !== 'relay' || now < (watch.nextProbeAt ?? 0) ||
+          target?.readyState !== WebSocket.OPEN || (guard && guard.status().level !== 'normal')) return;
+        watch.probe = { id: probeId, until: now + 20_000 };
+        watch.nextProbeAt = now + 60_000;
+        const start = { type: 'watch-probe', action, watchId: message.watchId, probeId,
+          iceServers: /^stuns?:/i.test(options.stunUrl ?? '') ? [{ urls: options.stunUrl }] : [] };
+        send(watch.viewer, start);
+        send(target, start);
+        return;
+      }
+      if (watch.probe?.id !== probeId) return;
+      const result = { type: 'watch-probe', action, watchId: message.watchId, probeId };
+      if (action === 'cancel') {
+        watch.probe = null;
+        send(device ? watch.viewer : target, result);
+      } else if (!device && now <= watch.probe.until && target?.readyState === WebSocket.OPEN) {
+        if (action === 'promote') {
+          watch.probe.promoting = true;
+          send(watch.viewer, result);
+        } else if (action === 'switch' && watch.probe.promoting) {
+          watch.activeProbeId = probeId;
+          watch.probe = null;
+          send(target, { ...result, action: 'promote' });
+        }
+      }
+      return;
+    }
     if (!device && message.type === 'quality') {
       if (!qualityModes.includes(message.quality)) throw new HttpError(400, '无效画质');
       watch.requestedQuality = message.quality;
@@ -168,12 +201,18 @@ export function createRealtimeHub(server, database, options = {}) {
     }
     if (device && message.type === 'media-devices') {
       if (!Array.isArray(message.cameras) || message.cameras.length > 32 || message.cameras.some((camera) => !camera || typeof camera.id !== 'string' || camera.id.length > 256 || typeof camera.label !== 'string' || camera.label.length > 160) || typeof message.microphoneAllowed !== 'boolean' || typeof message.cameraAllowed !== 'boolean') throw new HttpError(400, '无效媒体设备列表');
-      send(watch.viewer, { type: 'media-devices', watchId: message.watchId, cameras: message.cameras, microphoneAllowed: message.microphoneAllowed, cameraAllowed: message.cameraAllowed });
+      watch.directProbe = message.directProbe === true;
+      send(watch.viewer, { type: 'media-devices', watchId: message.watchId, cameras: message.cameras, microphoneAllowed: message.microphoneAllowed, cameraAllowed: message.cameraAllowed, directProbe: watch.directProbe });
       return;
     }
     if (message.type === 'watch-end' || message.type === 'watch-error') return endWatch(message.watchId, message.type === 'watch-error' ? '学生端采集或连接失败，请检查学生端状态' : '观看已结束');
     if (message.type !== 'signal') throw new HttpError(400, '不支持的消息');
     const relay = { type: 'signal', watchId: message.watchId };
+    if (message.probeId !== undefined) {
+      const pending = watch.probe?.id === message.probeId && Date.now() <= watch.probe.until;
+      if (!pending && watch.activeProbeId !== message.probeId) return;
+      relay.probeId = message.probeId;
+    }
     if (message.description) {
       if (message.description.type !== (device ? 'offer' : 'answer') || typeof message.description.sdp !== 'string' || message.description.sdp.length > 96 * 1024) throw new HttpError(400, '无效媒体描述');
       relay.description = { type: message.description.type, sdp: message.description.sdp };

@@ -18,12 +18,36 @@ export function createMediaSharing(bridge, showError) {
     if (!entry) return;
     peers.delete(id);
     clearInterval(entry.qualityTimer);
+    closeProbe(entry);
     entry.peer.close();
     for (const [key, resource] of entry.resources) {
       resource.users.delete(id);
       releaseResource(key, resource);
     }
     publish();
+  }
+  function closeProbe(entry) {
+    const probe = entry.probe;
+    if (!probe) return;
+    entry.probe = null;
+    clearTimeout(probe.timer);
+    probe.peer.close();
+  }
+  function failProbe(id, entry) {
+    const probe = entry.probe;
+    if (!probe) return;
+    closeProbe(entry);
+    bridge.signal({ type: 'watch-probe', action: 'cancel', watchId: id, probeId: probe.id });
+  }
+  function monitorPrimary(id, entry) {
+    const peer = entry.peer;
+    peer.onconnectionstatechange = () => {
+      if (entry.peer !== peer || peer.connectionState !== 'failed') return;
+      bridge.command('diagnostics', { lastError: 'media-connection' }).catch(() => {});
+      showError('媒体连接失败，请老师重新连接');
+      bridge.signal({ type: 'watch-error', watchId: id });
+      stop(id);
+    };
   }
   async function applyQuality(entry, mode) {
     if (!qualityModes.includes(mode)) throw new Error('无效画质');
@@ -32,11 +56,18 @@ export function createMediaSharing(bridge, showError) {
     entry.quality = mode;
     entry.adaptation = state;
   }
-  async function setEncoding(entry, level) {
+  async function setEncoding(entry, level, probing = false) {
     if (!entry.videoSender || entry.peer.signalingState === 'closed') return;
     const parameters = entry.videoSender.getParameters();
     if (!parameters.encodings?.length) throw new Error('视频编码参数尚未就绪');
-    Object.assign(parameters.encodings[0], encodingFor(entry.media.source, level, entry.videoSender.track.getSettings()));
+    const settings = entry.videoSender.track.getSettings();
+    const encoding = encodingFor(entry.media.source, level, settings);
+    if (probing) {
+      encoding.maxBitrate = 250_000;
+      encoding.maxFramerate = 5;
+      encoding.scaleResolutionDownBy = Math.max(encoding.scaleResolutionDownBy, (settings.width ?? 640) / 640, (settings.height ?? 360) / 360);
+    }
+    Object.assign(parameters.encodings[0], encoding);
     parameters.degradationPreference = entry.media.source === 'camera' ? 'maintain-framerate' : 'maintain-resolution';
     await entry.videoSender.setParameters(parameters);
   }
@@ -65,7 +96,7 @@ export function createMediaSharing(bridge, showError) {
     const generation = connectionGeneration;
     const devices = permissions.camera ? await navigator.mediaDevices.enumerateDevices() : [];
     if (generation !== connectionGeneration) return;
-    bridge.signal({ type: 'media-devices', watchId, cameraAllowed: permissions.camera, microphoneAllowed: permissions.microphone, cameras: devices.filter((device) => device.kind === 'videoinput').slice(0, 32).map((device, index) => ({ id: device.deviceId, label: (device.label || `摄像头 ${index + 1}`).slice(0, 160) })) });
+    bridge.signal({ type: 'media-devices', watchId, directProbe: true, cameraAllowed: permissions.camera, microphoneAllowed: permissions.microphone, cameras: devices.filter((device) => device.kind === 'videoinput').slice(0, 32).map((device, index) => ({ id: device.deviceId, label: (device.label || `摄像头 ${index + 1}`).slice(0, 160) })) });
   }
   async function start(message, generation) {
     const id = message.watchId;
@@ -76,16 +107,16 @@ export function createMediaSharing(bridge, showError) {
     if (generation !== connectionGeneration) return;
     if (media.microphone && !permissions.microphone) throw new Error('学生端尚未由学校管理员开启麦克风共享');
     if (media.source === 'camera' && !permissions.camera) throw new Error('学生端尚未由学校管理员开启摄像头共享');
-    const entry = { peer: new RTCPeerConnection({ iceServers: message.iceServers }), candidates: [], resources: new Map(), media };
+    const entry = { peer: new RTCPeerConnection({ iceServers: message.iceServers }), candidates: [], resources: new Map(), media, tracks: [], streamRoles: {} };
     peers.set(id, entry);
     // 先显示状态，再开始采集；窗口不获取焦点。
     publish();
-    const streamRoles = {};
     async function attach(role, tracks) {
       if (!tracks.length) throw new Error(`${role === 'system' ? '系统声音' : role === 'microphone' ? '麦克风' : '视频'}采集不可用`);
       const stream = new MediaStream(tracks);
-      streamRoles[role] = stream.id;
+      entry.streamRoles[role] = stream.id;
       for (const track of tracks) {
+        entry.tracks.push({ track, stream });
         const sender = entry.peer.addTrack(track, stream);
         if (track.kind === 'video') {
           track.contentHint = media.source === 'screen' ? 'detail' : 'motion';
@@ -108,11 +139,14 @@ export function createMediaSharing(bridge, showError) {
       await attach('microphone', stream.getAudioTracks());
     }
     if (peers.get(id) !== entry) return;
-    entry.peer.onicecandidate = (event) => { if (event.candidate) bridge.signal({ type: 'signal', watchId: id, candidate: event.candidate.toJSON() }); };
-    entry.peer.onconnectionstatechange = () => { if (entry.peer.connectionState === 'failed') { bridge.command('diagnostics',{lastError:'media-connection'}).catch(()=>{});showError('媒体连接失败，请老师重新连接'); bridge.signal({ type: 'watch-error', watchId: id }); stop(id); } };
+    const primary = entry.peer;
+    primary.onicecandidate = (event) => {
+      if (entry.peer === primary && event.candidate) bridge.signal({ type: 'signal', watchId: id, candidate: event.candidate.toJSON() });
+    };
+    monitorPrimary(id, entry);
     await entry.peer.setLocalDescription(await entry.peer.createOffer());
     if (peers.get(id) !== entry) return;
-    bridge.signal({ type: 'signal', watchId: id, description: entry.peer.localDescription.toJSON(), streamRoles });
+    bridge.signal({ type: 'signal', watchId: id, description: entry.peer.localDescription.toJSON(), streamRoles: entry.streamRoles });
     await deviceList(id, permissions);
     if (peers.get(id) !== entry) return;
     entry.qualityTimer = setInterval(() => {
@@ -132,11 +166,64 @@ export function createMediaSharing(bridge, showError) {
     }, 2000);
     bridge.signal({ type: 'quality-result', watchId: id, quality: entry.quality, ok: true });
   }
+  async function startProbe(message, entry) {
+    if (entry.probe || entry.peer.connectionState !== 'connected') return;
+    const { watchId, probeId } = message;
+    const peer = new RTCPeerConnection({ iceServers: message.iceServers });
+    const probe = { id: probeId, peer, candidates: [], media: entry.media };
+    entry.probe = probe;
+    probe.timer = setTimeout(() => failProbe(watchId, entry), 18_000);
+    peer.onicecandidate = ({ candidate }) => {
+      if (candidate && (entry.probe === probe || entry.peer === peer)) {
+        bridge.signal({ type: 'signal', watchId, probeId, candidate: candidate.toJSON() });
+      }
+    };
+    peer.onconnectionstatechange = () => {
+      if (entry.probe === probe && peer.connectionState === 'failed') failProbe(watchId, entry);
+    };
+    for (const { track, stream } of entry.tracks) {
+      const sender = peer.addTrack(track, stream);
+      if (track.kind === 'video') probe.videoSender = sender;
+    }
+    await setEncoding(probe, qualityLevel('smooth'), true);
+    await peer.setLocalDescription(await peer.createOffer());
+    if (entry.probe === probe) {
+      bridge.signal({ type: 'signal', watchId, probeId, description: peer.localDescription.toJSON(), streamRoles: entry.streamRoles });
+    }
+  }
+  async function applySignal(target, message) {
+    if (message.description) {
+      await target.peer.setRemoteDescription(message.description);
+      for (const candidate of target.candidates.splice(0)) await target.peer.addIceCandidate(candidate);
+    } else if (message.candidate) {
+      if (target.peer.remoteDescription) await target.peer.addIceCandidate(message.candidate);
+      else target.candidates.push(message.candidate);
+    }
+  }
   async function handle(message, generation) {
     if (generation !== connectionGeneration) return;
     if (message.type === 'watch-start') return start(message, generation);
     const entry = peers.get(message.watchId);
     if (!entry) return;
+    if (message.type === 'watch-probe') {
+      if (message.action === 'start') return startProbe(message, entry);
+      const probe = entry.probe;
+      if (!probe || probe.id !== message.probeId) return;
+      if (message.action === 'cancel') return closeProbe(entry);
+      if (message.action === 'promote') {
+        const previous = entry.peer;
+        clearTimeout(probe.timer);
+        entry.probe = null;
+        entry.probeId = probe.id;
+        entry.peer = probe.peer;
+        entry.videoSender = probe.videoSender;
+        entry.candidates = probe.candidates;
+        monitorPrimary(message.watchId, entry);
+        previous.close();
+        await setEncoding(entry, entry.adaptation?.level ?? qualityLevel('auto')).catch(() => {});
+      }
+      return;
+    }
     if (message.type === 'quality') {
       entry.qualityChain = (entry.qualityChain ?? Promise.resolve()).then(() => applyQuality(entry, message.quality));
       try { await entry.qualityChain; bridge.signal({ type: 'quality-result', watchId: message.watchId, quality: entry.quality, ok: true }); }
@@ -144,19 +231,19 @@ export function createMediaSharing(bridge, showError) {
       return;
     }
     if (message.type === 'watch-end') return stop(message.watchId);
-    if (message.description) {
-      await entry.peer.setRemoteDescription(message.description);
-      for (const candidate of entry.candidates.splice(0)) await entry.peer.addIceCandidate(candidate);
-    } else if (message.candidate) {
-      if (entry.peer.remoteDescription) await entry.peer.addIceCandidate(message.candidate);
-      else entry.candidates.push(message.candidate);
-    }
+    if (message.probeId && entry.probe?.id === message.probeId) return applySignal(entry.probe, message);
+    if (message.probeId === entry.probeId) return applySignal(entry, message);
   }
   let chain = Promise.resolve();
   bridge.onSignal((message) => {
     const generation = connectionGeneration;
     chain = chain.then(() => handle(message, generation)).catch((error) => {
       if (generation !== connectionGeneration) return;
+      if (message.probeId || message.type === 'watch-probe') {
+        const entry = peers.get(message.watchId);
+        if (entry?.probe?.id === message.probeId) failProbe(message.watchId, entry);
+        return;
+      }
       bridge.command('diagnostics',{lastError:({NotAllowedError:'permission-denied',NotFoundError:'device-missing',NotReadableError:'device-busy',OverconstrainedError:'constraints'})[error.name]??'capture-failed'}).catch(()=>{});
       showError(error.message);
       bridge.signal({ type: 'watch-error', watchId: message.watchId });
