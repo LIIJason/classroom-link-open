@@ -1,5 +1,5 @@
 const { execFileSync } = require('node:child_process');
-const { existsSync, mkdirSync } = require('node:fs');
+const { existsSync, mkdirSync, writeFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 
 module.exports = async function buildFirewallHelper(context) {
@@ -11,9 +11,19 @@ module.exports = async function buildFirewallHelper(context) {
   if (!existsSync(compiler)) throw new Error('找不到 Windows .NET Framework C# 编译器');
   const folder = join(root, '.data', 'build');
   mkdirSync(folder, { recursive: true });
+  const { appInfo } = context.packager;
+  const metadata = join(folder, 'firewall-helper-version.cs');
+  writeFileSync(metadata, [
+    '\uFEFFusing System.Reflection;',
+    `[assembly: AssemblyTitle(${JSON.stringify(`${appInfo.productName}防火墙助手`)})]`,
+    `[assembly: AssemblyProduct(${JSON.stringify(appInfo.productName)})]`,
+    `[assembly: AssemblyInformationalVersion(${JSON.stringify(appInfo.version)})]`,
+    `[assembly: AssemblyFileVersion(${JSON.stringify(appInfo.getVersionInWeirdWindowsForm())})]`,
+    '',
+  ].join('\n'), 'utf8');
   execFileSync(compiler, [
     '/nologo', '/optimize+', '/target:winexe', '/platform:anycpu',
     '/reference:Microsoft.CSharp.dll', '/out:' + join(folder, 'classroom-firewall.exe'),
-    join(root, 'build', 'firewall-helper.cs'),
+    join(root, 'build', 'firewall-helper.cs'), metadata,
   ], { windowsHide: true, stdio: 'inherit' });
 };
