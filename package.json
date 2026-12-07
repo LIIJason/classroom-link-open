@@ -1,6 +1,6 @@
 {
   "name": "classroom-platform",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "private": true,
   "description": "多学校教室屏幕与通知平台",
   "main": "student/main.cjs",

@@ -6,6 +6,7 @@ const { consumeInstallationConsent } = require('./installation-consent.cjs');
 const {createDiagnostics}=require('./diagnostics.cjs');
 const {createUpdater}=require('./updater.cjs');
 const {platformOrigin}=require('./platform-address.cjs');
+const {createImageWindow}=require('./image-window.cjs');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 const dataArgument = process.argv.find((value) => value.startsWith('--classroom-data='));
@@ -36,6 +37,7 @@ let overlayReady = false;
 let notificationChain = Promise.resolve();
 let managementRequested = false;
 let diagnostics,lastReport=0,nextPollAt=0,pollFailures=0;
+let screenshots;
 let updater,sharingCount=0,sharingTrayIcon,idleTrayIcon;
 let startupStage='data';
 function startupRecord(status,stage){
@@ -108,6 +110,7 @@ function token() {
 function mediaPermissions() { return { microphone: settings.allowMicrophone === true, camera: settings.allowCamera === true }; }
 function emitState(message) {
   if (quitting || !control || control.isDestroyed()) return;
+  if (currentDevice?.schoolState === 'paused') message = '学校已停用，请由本校管理员验证后退出学生端';
   if (controlReady) sendToWindow(control, 'state', { serverUrl: settings.serverUrl, hasBinding: !!settings.encryptedToken, device: currentDevice, connected: connection?.readyState === WebSocket.OPEN, message });
   if (sharingCount === 0 && tray && !tray.isDestroyed()) tray.setToolTip(`教室连接学生端 · ${connection?.readyState === WebSocket.OPEN ? '在线' : '离线'}`);
 }
@@ -190,6 +193,7 @@ function connectDevice() {
   socket.on('close', () => {
     if (connection !== socket) return;
     connection = null;
+    screenshots?.close();
     if (quitting) return;
     if (controlReady) sendToWindow(control, 'connection-lost');
     updateSharing({count:0});
@@ -202,14 +206,19 @@ function connectDevice() {
       if (message.type === 'notification') {
         notificationChain = notificationChain.then(() => notification(message)).catch(() => send({ type: 'ack', messageId: message.id, status: 'failed' }));
       } else if (message.type === 'ready') {
+        if (message.imageNotifications) send({type:'image-notifications-ready'});
         for (const entry of inbox.entries.filter((item) => item.needsAck).slice(-200)) receipt(entry);
+      } else if (message.type === 'image-notification') {
+        screenshots.display(message, successful => {
+          if (connection === socket && !quitting) send({type:'ack', messageId:message.id, status:successful ? 'played' : 'failed'});
+        });
       } else if (message.type === 'ack-saved') {
         const entry = inbox.entries.find((item) => item.id === message.messageId);
         if (entry && (entry.status === message.status || (entry.status === 'playing' && message.status === 'received'))) {
           entry.needsAck = false;
           writeJSON(journalPath(), inbox);
         }
-      } else if (['watch-start', 'watch-end', 'watch-probe', 'signal', 'quality'].includes(message.type)) {
+      } else if (['watch-start', 'watch-end', 'watch-probe', 'watch-extra', 'signal', 'quality'].includes(message.type)) {
         if (controlReady) sendToWindow(control, 'signal', message);
       }
     } catch { emitState('收到无效消息，请联系学校管理员'); }
@@ -241,7 +250,8 @@ async function poll() {
     pollFailures=0;nextPollAt=0;
     if (device.status === 'approved' && previousStatus !== 'approved' && (previousStatus === 'pending' || !managementRequested)) control.hide();
     if (device.status === 'pending' && previousStatus === undefined && !process.argv.includes('--background')) control.show();
-    if (device.status === 'approved'&&controlReady&&captureReady()) connectDevice();
+    if (['paused','closed'].includes(device.schoolState)) connection?.close();
+    else if (device.status === 'approved'&&controlReady&&captureReady()) connectDevice();
     if(device.status==='approved')updater?.check();
     if(diagnostics && Date.now()-lastReport>30000) {
       lastReport=Date.now();
@@ -294,8 +304,9 @@ async function start() {
   writeJSON(settingsPath(), settings);
   if (app.isPackaged) settings = consumeInstallationConsent(app.getPath('userData'), settings, (value) => writeJSON(settingsPath(), value));
   diagnostics=createDiagnostics(app.getVersion(),mediaPermissions);
+  screenshots=createImageWindow();
   try{diagnostics.update(loadJSON(path.join(app.getPath('userData'),'updates','startup.json'),{}));}catch{}
-  updater=createUpdater({app,origin:()=>settings.serverUrl,userData:app.getPath('userData'),request:route=>requestApi(route,null,true),busy:()=>sharingCount>0||!!activeVoice||inbox?.entries.some(entry=>entry.kind==='voice'&&entry.status==='received'),report:value=>diagnostics.update(value),
+  updater=createUpdater({app,origin:()=>settings.serverUrl,userData:app.getPath('userData'),request:route=>requestApi(route,null,true),busy:()=>screenshots.busy()||sharingCount>0||!!activeVoice||inbox?.entries.some(entry=>entry.kind==='voice'&&entry.status==='received'),report:value=>diagnostics.update(value),
     reportInstalling:version=>requestApi('/devices/update-installing',{version},true),
     reportDownloaded:version=>requestApi('/devices/update-downloaded',{version},true),
     notifyAvailable:Notification.isSupported()?version=>new Notification({title:'教室连接有新版本可以更新',body:`版本 ${version} 已可用，请联系学校管理员或等待自动更新。`,silent:true}).show():undefined
@@ -344,9 +355,9 @@ async function start() {
       case 'admin': {
         if (!['verify', 'exit', 'permissions'].includes(payload.action)) throw new Error('无效管理操作');
         if (payload.action === 'permissions' && (typeof payload.microphone !== 'boolean' || typeof payload.camera !== 'boolean')) throw new Error('无效媒体权限');
-        const authorization=await requestApi('/devices/admin-authorize', { username: payload.username, password: payload.password,authorization:payload.authorization }, true);
+        const authorization=await requestApi('/devices/admin-authorize', { action:payload.action, username: payload.username, password: payload.password,authorization:payload.authorization }, true);
         if(!authorization.ok)throw new Error('管理员身份未验证');
-        if (payload.action === 'verify') return { ok: true, permissions: mediaPermissions(),authorization:authorization.authorization };
+        if (payload.action === 'verify') return { ok: true, permissions: mediaPermissions(),authorization:authorization.authorization,exitOnly:authorization.exitOnly === true };
         if (payload.action === 'exit') { setImmediate(() => app.quit()); return { ok: true }; }
         settings.allowMicrophone = payload.microphone;
         settings.allowCamera = payload.camera;
@@ -395,7 +406,7 @@ async function start() {
     }
   });
   ipcMain.on('student-signal', (event, message) => {
-    if (event.sender !== control.webContents || !message || !['signal', 'watch-probe', 'media-devices', 'quality-result', 'watch-error', 'watch-end'].includes(message.type)) return;
+    if (event.sender !== control.webContents || !message || !['signal', 'watch-probe', 'watch-extra', 'media-devices', 'quality-result', 'watch-error', 'watch-end'].includes(message.type)) return;
     send(message);
   });
   ipcMain.on('voice-complete', (event, id, successful) => { if (event.sender === control.webContents) finishVoice(id, successful === true); });
@@ -439,6 +450,7 @@ async function start() {
   screen.on('display-metrics-changed', () => overlay.setBounds(screen.getPrimaryDisplay().bounds));
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: true, path: process.execPath, args: ['--background'] });
   for(const event of ['resume','unlock-screen'])powerMonitor.on(event,()=>{
+    screenshots.close();
     nextPollAt=0;pollFailures=0;const previous=connection;connection=null;previous?.terminate();
     if(controlReady)sendToWindow(control, 'connection-lost');updateSharing({count:0});poll();
   });
@@ -461,5 +473,6 @@ app.on('before-quit', () => {
   clearTimeout(playbackTimer);
   const socket = connection;
   connection = null;
+  screenshots?.close();
   socket?.close();
 });

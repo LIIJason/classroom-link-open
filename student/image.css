@@ -1,0 +1,12 @@
+:root { font: 16px "Microsoft YaHei UI", system-ui, sans-serif; color: #eef6f0; background: #14251f; }
+body { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100vh; margin: 0; }
+main { display: flex; overflow: auto; }
+img { display: block; flex: none; margin: auto; }
+footer { display: flex; align-items: center; justify-content: center; gap: .5rem; padding: .5rem; background: #21372c; }
+button { min-width: 2.5rem; min-height: 2.5rem; border: 1px solid #527163; border-radius: .4rem; padding: .3rem .65rem; background: #2c4a3d; color: inherit; font: inherit; cursor: pointer; }
+button:not(:disabled):hover { background: #3b6352; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+main:focus-visible { outline: 2px solid #a6d7bc; outline-offset: -2px; }
+output { min-width: 3rem; text-align: center; font-size: .9rem; font-variant-numeric: tabular-nums; }
+#zoom-fit { margin-left: .35rem; }

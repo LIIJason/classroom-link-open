@@ -34,7 +34,9 @@ function applyState(state) {
   const setup = document.querySelector('#setup');
   const hasBinding = state.hasBinding ?? !!state.device;
   if (!hasBinding && !state.serverUrl) address.closest('details').open = true;
-  document.querySelector('#state').textContent = state.message ?? (state.connected ? '已连接，等待获授权的老师访问' : state.serverUrl ? '请选择学校与班级' : '请先填写学校提供的平台地址');
+  const paused = state.device?.schoolState === 'paused';
+  document.querySelector('#state').textContent = state.message ?? (paused ? '学校已停用，请由本校管理员验证后退出学生端' : state.connected ? '已连接，等待获授权的老师访问' : state.serverUrl ? '请选择学校与班级' : '请先填写学校提供的平台地址');
+  if (paused) document.querySelector('#admin-media').hidden = true;
   setup.hidden = hasBinding;
   document.querySelector('#control-title').textContent = hasBinding ? '管理员管理' : '连接这个教室';
   document.querySelector('#admin-panel').hidden = state.device?.status !== 'approved';
@@ -84,10 +86,13 @@ document.querySelector('#admin-settings').onsubmit = async (event) => {
       adminAuthorization=result.authorization;
       form.elements.microphone.checked = result.permissions.microphone;
       form.elements.camera.checked = result.permissions.camera;
+      document.querySelector('#admin-media').hidden = result.exitOnly;
       document.querySelector('#admin-actions').hidden = false;
       document.querySelector('#verify-admin').hidden = true;
       adminTimer = setTimeout(lockManagement, 60_000);
-      document.querySelector('#admin-status').textContent = '身份验证通过。本次管理一分钟内有效，关闭窗口后立即清除。';
+      document.querySelector('#admin-status').textContent = result.exitOnly
+        ? '身份验证通过。学校已停用，请在一分钟内授权退出。'
+        : '身份验证通过。本次管理一分钟内有效，关闭窗口后立即清除。';
       return;
     }
     lockManagement();

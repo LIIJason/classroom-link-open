@@ -2,6 +2,33 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setup } from './helpers.js';
 
+test('学校停用后，本校管理员仍可验证和退出已绑定学生端', async t => {
+  const {school,platform,client,origin}=await setup(t);
+  const admin=await school('paused-device-admin');
+  const other=await school('other-device-admin');
+  const schoolId=(await admin('/me')).body.user.schoolId;
+  const classroomId=(await admin('/classrooms',{name:'退出测试班'})).body.id;
+  const device=(await client()('/devices/apply',{schoolId,classroomId,name:'测试设备'})).body;
+  assert.equal((await admin('/devices/approval',{deviceIds:[device.id],replace:false})).status,200);
+  async function authorize(body) {
+    const response=await fetch(origin+'/api/devices/admin-authorize',{
+      method:'POST',headers:{Authorization:`Bearer ${device.token}`,'Content-Type':'application/json','X-Classroom-Request':'1'},
+      body:JSON.stringify(body),
+    });
+    return {status:response.status,body:await response.json()};
+  }
+  const credentials={username:'paused-device-admin',password:'school-test-password'};
+  assert.equal((await platform(`/platform/schools/${schoolId}/manage`,{action:'pause',reason:'本地验证停用后的退出流程'})).status,200);
+  const grant=await authorize({...credentials,action:'verify'});
+  assert.equal(grant.status,200);
+  assert.equal(grant.body.exitOnly,true);
+  assert.equal((await authorize({authorization:grant.body.authorization,action:'exit'})).status,200);
+  assert.equal((await authorize({authorization:grant.body.authorization,action:'permissions'})).status,403);
+  assert.equal((await authorize({...credentials,action:'permissions'})).status,403);
+  assert.equal((await authorize({...credentials,username:'other-device-admin',action:'verify'})).status,403);
+  assert.equal((await other('/me')).status,200);
+});
+
 test('设备管理授权仅接受本校有效学校管理员，并限制密码尝试', async (t) => {
   const { school, client, origin } = await setup(t);
   const admin = await school('school-admin');

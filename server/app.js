@@ -62,7 +62,7 @@ export async function createApplication(options = {}) {
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'same-origin',
       'X-Frame-Options': 'DENY',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'",
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' blob:; frame-ancestors 'none'",
     });
     next();
   });
@@ -105,7 +105,8 @@ export async function createApplication(options = {}) {
     next();
   });
   app.use('/api', (request, _response, next) => {
-    if (request.method === 'POST' && !request.path.endsWith('/voice') && (!request.is('application/json') || !request.body || Array.isArray(request.body))) return next(new HttpError(400, '请提交有效的 JSON 请求数据'));
+    const binaryMessage = /^\/classrooms\/[^/]+\/messages\/(?:voice|image)\/?$/i.test(request.path);
+    if (request.method === 'POST' && !binaryMessage && (!request.is('application/json') || !request.body || Array.isArray(request.body))) return next(new HttpError(400, '请提交有效的 JSON 请求数据'));
     next();
   });
 

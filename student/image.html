@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'self'; style-src 'self'">
+  <title>教室截图</title>
+  <link rel="stylesheet" href="./image.css">
+  <script src="./image.js" defer></script>
+</head>
+<body>
+  <main id="classroom-image" aria-label="老师发来的截图" tabindex="0"></main>
+  <footer aria-label="图片缩放">
+    <button id="zoom-out" type="button" aria-label="缩小" disabled>−</button>
+    <output id="zoom-level" aria-label="相对适应窗口的缩放比例">100%</output>
+    <button id="zoom-in" type="button" aria-label="放大" disabled>+</button>
+    <button id="zoom-fit" type="button" disabled>适应窗口</button>
+  </footer>
+</body>
+</html>

@@ -2,6 +2,7 @@ import { Router, raw } from 'express';
 import { randomUUID } from 'node:crypto';
 import { HttpError, text } from './auth.js';
 import { authorizedClassroom } from './teachers.js';
+import { validateScreenshot } from './screenshot-image.js';
 
 export function messageRoutes(database, hub) {
   const router = Router();
@@ -17,12 +18,15 @@ export function messageRoutes(database, hub) {
     }
     const device = database.prepare("SELECT id FROM devices WHERE classroom_id = ? AND status = 'approved'").get(classroom.id);
     if (!device || !hub.isOnline(device.id)) throw new HttpError(409, '学生端离线，发送失败，请在线后重新发送');
-    hub.assertDeliveryCapacity(device.id, content.audio?.length ?? Buffer.byteLength(content.text));
+    if (content.kind === 'image' && !hub.canDisplayImage(device.id)) throw new HttpError(409, '该学生端版本还不支持接收截图');
+    hub.assertDeliveryCapacity(device.id, content.audio?.length ?? content.image?.length ?? Buffer.byteLength(content.text));
     const id = randomUUID();
     database.prepare(`INSERT INTO messages (id, classroom_id, device_id, user_id, client_key, kind, text, audio, mime, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`).run(id, classroom.id, device.id, request.user.id, content.clientKey, content.kind, content.text ?? null, content.audio ?? null, content.mime ?? null, Date.now());
     const markUnknown = () => database.prepare("UPDATE messages SET status = 'unknown', audio = NULL WHERE id = ? AND status = 'pending'").run(id);
-    const notification = { type: 'notification', id, kind: content.kind, ...(content.kind === 'voice' ? { audioBase64: content.audio.toString('base64'), mime: content.mime } : { text: content.text }) };
+    const notification = content.kind === 'image'
+      ? {type:'image-notification', id, mime:content.mime, imageBase64:content.image.toString('base64')}
+      : {type:'notification', id, kind:content.kind, ...(content.kind === 'voice' ? {audioBase64:content.audio.toString('base64'), mime:content.mime} : {text:content.text})};
     if (!hub.send(device.id, notification, markUnknown)) markUnknown();
     response.status(202).json({ message: publicMessage(id) });
   }
@@ -34,16 +38,17 @@ export function messageRoutes(database, hub) {
     });
   });
   let uploads = 0;
-  router.post('/classrooms/:id/messages/voice', (request, response, next) => {
+  function acceptMediaUpload(request, response, next) {
     authorizedClassroom(database, request.user, request.params.id);
-    if (uploads >= 8) throw new HttpError(429, '语音上传繁忙，请稍后再发送');
+    if (uploads >= 8) throw new HttpError(429, '媒体上传繁忙，请稍后再发送');
     uploads++;
     let released = false;
     function release() { if (!released) { released = true; uploads--; } }
     response.once('finish', release);
     response.once('close', release);
     next();
-  }, raw({ type: 'audio/*', limit: '5mb' }), (request, response) => {
+  }
+  router.post('/classrooms/:id/messages/voice', acceptMediaUpload, raw({ type: 'audio/*', limit: '5mb' }), (request, response) => {
     const audio = request.body;
     const mime = request.headers['content-type']?.split(';')[0];
     if (!Buffer.isBuffer(audio) || audio.length < 12) throw new HttpError(400, '请上传完整的语音文件');
@@ -55,6 +60,11 @@ export function messageRoutes(database, hub) {
     };
     if (!validFormat[mime]) throw new HttpError(400, '不支持的语音格式，请使用浏览器录音');
     deliver(request, response, { kind: 'voice', clientKey: text(request.headers['x-message-id'], '消息标识', 10, 100), audio, mime });
+  });
+  router.post('/classrooms/:id/messages/image', acceptMediaUpload, raw({type:['image/png','image/jpeg'], limit:'5mb'}), (request, response) => {
+    const mime = request.headers['content-type']?.split(';')[0];
+    validateScreenshot(request.body, mime);
+    deliver(request, response, {kind:'image', clientKey:text(request.headers['x-message-id'], '消息标识', 10, 100), image:request.body, mime});
   });
   router.get('/messages/:id', (request, response) => {
     if (!request.user) throw new HttpError(401, '请先登录');

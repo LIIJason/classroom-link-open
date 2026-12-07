@@ -134,9 +134,22 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
 .video-surface{background:#0b1b20;max-height:max(340px,calc(100dvh - 397px));width:100%}
 .video-surface video{display:block}
 #fullscreen{position:absolute;bottom:10px;right:12px;background:#0d202ac9;color:white;font-size:22px;padding:4px 12px}
+.video-surface{--small-width:clamp(106px,29%,240px);--small-inset:10px}
+#extra-video,#reconnecting-frame{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.video-surface:not([data-dual]) #extra-video{visibility:hidden}
+.video-surface[data-dual] #fullscreen{inset:10px 12px auto auto}
+.video-surface[data-dual]:not([data-extra-main]) #extra-video,.video-surface[data-extra-main] #screen-video{position:absolute;inset:auto var(--small-inset) var(--small-inset) auto;width:var(--small-width);height:auto;aspect-ratio:16/9;object-fit:contain;border-radius:9px;background:#0b1b20}
+.video-surface[data-extra-main] #screen-video{z-index:1}
+#main-video-label,#swap-video{position:absolute;background:#0d202ae8;color:white}
+#main-video-label{top:10px;left:10px;padding:4px 8px;border-radius:5px;font-size:13px}
+#swap-video{z-index:2;right:var(--small-inset);bottom:var(--small-inset);width:var(--small-width);aspect-ratio:16/9;display:flex;align-items:flex-end;justify-content:space-between;gap:4px;padding:5px 7px;color:white;font-size:12px;white-space:nowrap;background:linear-gradient(transparent 48%,#0d202ae8 100%);border:1px solid #afc8c3;border-radius:9px}
+#swap-video:hover{filter:none;border-color:var(--lime)}
 .stream-state{font-size:13px;color:#cbdedd;padding-block:9px}
 #watch-status{position:static;text-shadow:none;color:var(--lime)}
 #video-statistics{margin-left:auto}
+#capture-frame{display:inline-flex;align-items:center;gap:7px;background:#263f46;color:#eaf5f4;font-size:13px;padding:8px 10px;white-space:nowrap}
+#capture-frame:not(:disabled):hover{background:#3b5860}
+#capture-frame svg,#choose-image svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .audio-row{border-top:1px solid #40595d;gap:18px 34px}
 .audio-row label{display:flex;align-items:center;gap:11px;cursor:pointer;min-height:30px}
 .audio-row input{appearance:none;border:none;border-radius:16px;background:#64797e;padding:4px;width:41px;cursor:pointer;margin:0}
@@ -154,6 +167,12 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
 #counter{display:block;text-align:right;margin-right:14px}
 #text-message button,#send-voice,#voice-preview{width:100%;overflow-wrap:anywhere}
 #voice-preview,#voice-pane p{margin-top:15px}
+#image-pane{margin-top:16px}
+#choose-image{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:48px;padding:10px 14px;border:1px dashed #8aa89b;border-radius:11px;color:var(--green);background:#f2f7f5}
+#choose-image:not(:disabled):hover{border-color:var(--green);background:#e8f3ee}
+#image-file-status{margin:7px 0 10px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+#image-preview{display:block;width:100%;max-height:14rem;margin:0 0 12px;border:1px solid #dce7e1;border-radius:10px;background:#f4f7f6;object-fit:contain}
+#send-image{width:100%;overflow-wrap:anywhere}
 .message-result{flex-wrap:wrap;gap:5px;overflow-wrap:anywhere}
 .message-result b{width:100%;font-weight:450;font-size:15px}
 .message-result span:last-child{color:var(--green)}
@@ -169,7 +188,7 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
 .route-share [data-route=direct]{background:#61dec0}
 .route-share [data-route=relay]{background:#b299fa}
 .segments svg{width:16px;height:16px;vertical-align:-2px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;margin-right:6px}
-.viewer:has(#retry-watch:not([hidden])) .video-surface:after{content:"画面未连接";background:#10242aca;color:white;position:absolute;inset:0;display:grid;place-items:center}
+.viewer:has(#retry-watch:not([hidden])) .video-surface:after{content:"画面未连接";background:#10242aca;color:white;position:absolute;inset:0;z-index:3;display:grid;place-items:center}
 @media(max-width:430px){.viewer .segments svg{display:none}#video-quality{max-width:100px}}
 @media(max-width:950px){
   .shell{display:block}.sidebar{position:relative;height:auto;padding:13px 16px;display:grid;grid-template-columns:1fr auto;gap:0}

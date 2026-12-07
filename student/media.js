@@ -6,7 +6,8 @@ export function createMediaSharing(bridge, showError) {
   let connectionGeneration = 0;
   function publish() {
     const entries = [...peers.values()];
-    bridge.sharingState({ count: entries.length, screen: entries.some((entry) => entry.media.source === 'screen'), systemAudio: entries.some((entry) => entry.media.systemAudio), microphone: entries.some((entry) => entry.media.microphone), camera: entries.some((entry) => entry.media.source === 'camera') });
+    const shares = source => entries.some(entry => entry.media.source === source || entry.extra?.media.source === source);
+    bridge.sharingState({ count: entries.length, screen: shares('screen'), systemAudio: entries.some((entry) => entry.media.systemAudio), microphone: entries.some((entry) => entry.media.microphone), camera: shares('camera') });
   }
   function releaseResource(key, resource) {
     if (resource.users.size) return;
@@ -19,12 +20,28 @@ export function createMediaSharing(bridge, showError) {
     peers.delete(id);
     clearInterval(entry.qualityTimer);
     closeProbe(entry);
+    stopExtra(entry);
     entry.peer.close();
-    for (const [key, resource] of entry.resources) {
-      resource.users.delete(id);
+    releaseCaptures(entry);
+    publish();
+  }
+  function releaseCaptures(owner) {
+    owner.released = true;
+    for (const [key, resource] of owner.resources) {
+      resource.users.delete(owner);
       releaseResource(key, resource);
     }
+    owner.resources.clear();
+  }
+  function stopExtra(entry, watchId) {
+    const extra = entry.extra;
+    if (!extra) return;
+    entry.extra = undefined;
+    clearTimeout(extra.timer);
+    extra.peer.close();
+    releaseCaptures(extra);
     publish();
+    if (watchId) bridge.signal({type:'watch-extra', action:'stop', watchId, extraId:extra.id});
   }
   function closeProbe(entry) {
     const probe = entry.probe;
@@ -45,7 +62,7 @@ export function createMediaSharing(bridge, showError) {
       if (entry.peer !== peer || peer.connectionState !== 'failed') return;
       bridge.command('diagnostics', { lastError: 'media-connection' }).catch(() => {});
       showError('媒体连接失败，请老师重新连接');
-      bridge.signal({ type: 'watch-error', watchId: id });
+      bridge.signal({ type: 'watch-error', watchId: id, failure:'connection' });
       stop(id);
     };
   }
@@ -71,9 +88,8 @@ export function createMediaSharing(bridge, showError) {
     parameters.degradationPreference = entry.media.source === 'camera' ? 'maintain-framerate' : 'maintain-resolution';
     await entry.videoSender.setParameters(parameters);
   }
-  async function acquire(id, key, operation) {
-    const entry = peers.get(id);
-    if (!entry) throw new Error('观看已结束');
+  async function acquire(owner, key, operation) {
+    if (owner.released) throw new Error('观看已结束');
     let resource = resources.get(key);
     if (!resource) {
       resource = { users: new Set(), promise: Promise.resolve().then(operation) };
@@ -81,33 +97,82 @@ export function createMediaSharing(bridge, showError) {
       resource.promise.then((stream) => {
         for (const track of stream.getTracks()) track.addEventListener('ended', () => {
           bridge.command('diagnostics',{lastError:'device-ended'}).catch(()=>{});
-          showError('采集设备已断开，相关共享已停止');
-          for (const watchId of [...resource.users]) { bridge.signal({ type: 'watch-error', watchId }); stop(watchId); }
+          for (const user of [...resource.users]) user.captureEnded(key);
         });
       }).catch(() => { if (resources.get(key) === resource) resources.delete(key); });
     }
-    resource.users.add(id);
-    entry.resources.set(key, resource);
+    resource.users.add(owner);
+    owner.resources.set(key, resource);
     const stream = await resource.promise;
-    if (peers.get(id) !== entry) { releaseResource(key, resource); throw new Error('观看已结束'); }
+    if (owner.released) throw new Error('观看已结束');
     return stream;
   }
-  async function deviceList(watchId, permissions) {
+  function acquireScreen(owner, systemAudio) {
+    return acquire(owner, `screen:${systemAudio}`, () => navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 }, frameRate: { ideal: 20, max: 30 } }, audio: systemAudio }));
+  }
+  function acquireCamera(owner, cameraId) {
+    return acquire(owner, `camera:${cameraId || 'default'}`, () => navigator.mediaDevices.getUserMedia({ video: { ...(cameraId ? { deviceId: { exact: cameraId } } : {}), width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }, audio: false }));
+  }
+  async function startExtra(message, entry) {
+    const {watchId, extraId} = message;
+    if (entry.extra?.id === extraId) return;
+    if (!entry.directExtra || entry.extra || entry.peer.connectionState !== 'connected') {
+      bridge.signal({type:'watch-extra', action:'stop', watchId, extraId});
+      return;
+    }
+    const source = entry.media.source === 'screen' ? 'camera' : 'screen';
+    const peer = new RTCPeerConnection({iceServers:message.iceServers.filter(server => typeof server.urls === 'string' && /^stuns?:/i.test(server.urls))});
+    const extra = {id:extraId, peer, media:{source}, resources:new Map(), candidates:[]};
+    entry.extra = extra;
+    const fail = () => { if (entry.extra === extra) stopExtra(entry, watchId); };
+    extra.captureEnded = fail;
+    extra.timer = setTimeout(fail, 16_000);
+    peer.onicecandidate = ({candidate}) => {
+      if (candidate && entry.extra === extra) bridge.signal({type:'signal', watchId, extraId, candidate:candidate.toJSON()});
+    };
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === 'connected') clearTimeout(extra.timer);
+      else if (peer.connectionState === 'failed') fail();
+    };
+    try {
+      const permissions = await bridge.command('media-permissions');
+      if (extra.released) return;
+      if (source === 'camera' && !permissions.camera) return fail();
+      publish();
+      const capture = source === 'camera' ? await acquireCamera(extra, message.cameraId) : await acquireScreen(extra, entry.media.systemAudio);
+      const track = capture.getVideoTracks()[0];
+      if (!track || track.readyState !== 'live') return fail();
+      track.contentHint = source === 'screen' ? 'detail' : 'motion';
+      extra.videoSender = peer.addTrack(track, new MediaStream([track]));
+      await setEncoding(extra, qualityLevel('smooth'));
+      if (extra.released) return;
+      await peer.setLocalDescription(await peer.createOffer());
+      if (entry.extra === extra) bridge.signal({type:'signal', watchId, extraId, description:peer.localDescription.toJSON()});
+    } catch {
+      fail();
+    }
+  }
+  async function deviceList(watchId, permissions, directExtra) {
     const generation = connectionGeneration;
     const devices = permissions.camera ? await navigator.mediaDevices.enumerateDevices() : [];
     if (generation !== connectionGeneration) return;
-    bridge.signal({ type: 'media-devices', watchId, directProbe: true, cameraAllowed: permissions.camera, microphoneAllowed: permissions.microphone, cameras: devices.filter((device) => device.kind === 'videoinput').slice(0, 32).map((device, index) => ({ id: device.deviceId, label: (device.label || `摄像头 ${index + 1}`).slice(0, 160) })) });
+    bridge.signal({ type: 'media-devices', watchId, directProbe: true, ...(directExtra && {directExtra:true}), cameraAllowed: permissions.camera, microphoneAllowed: permissions.microphone, cameras: devices.filter((device) => device.kind === 'videoinput').slice(0, 32).map((device, index) => ({ id: device.deviceId, label: (device.label || `摄像头 ${index + 1}`).slice(0, 160) })) });
   }
   async function start(message, generation) {
     const id = message.watchId;
     const media = message.media ?? { source: 'screen', systemAudio: true, microphone: false };
     const permissions = await bridge.command('media-permissions');
     if (generation !== connectionGeneration) return;
-    await deviceList(id, permissions);
+    await deviceList(id, permissions, message.directExtra);
     if (generation !== connectionGeneration) return;
     if (media.microphone && !permissions.microphone) throw new Error('学生端尚未由学校管理员开启麦克风共享');
     if (media.source === 'camera' && !permissions.camera) throw new Error('学生端尚未由学校管理员开启摄像头共享');
-    const entry = { peer: new RTCPeerConnection({ iceServers: message.iceServers }), candidates: [], resources: new Map(), media, tracks: [], streamRoles: {} };
+    const entry = { peer: new RTCPeerConnection({ iceServers: message.iceServers }), candidates: [], resources: new Map(), media, tracks: [], streamRoles: {}, directExtra:message.directExtra };
+    entry.captureEnded = key => {
+      showError('采集设备已断开，相关共享已停止');
+      bridge.signal({type:'watch-error', watchId:id, ...(key.startsWith('camera:') && {failure:'camera'})});
+      stop(id);
+    };
     peers.set(id, entry);
     // 先显示状态，再开始采集；窗口不获取焦点。
     publish();
@@ -126,16 +191,18 @@ export function createMediaSharing(bridge, showError) {
       }
     }
     if (media.source === 'screen' || media.systemAudio) {
-      const stream = await acquire(id, `screen:${media.systemAudio}`, () => navigator.mediaDevices.getDisplayMedia({ video: { width: { ideal: 1920, max: 1920 }, height: { ideal: 1080, max: 1080 }, frameRate: { ideal: 20, max: 30 } }, audio: media.systemAudio }));
+      const stream = await acquireScreen(entry, media.systemAudio);
       if (media.source === 'screen') await attach('video', stream.getVideoTracks());
       if (media.systemAudio) await attach('system', stream.getAudioTracks());
     }
     if (media.source === 'camera') {
-      const stream = await acquire(id, `camera:${media.cameraId ?? 'default'}`, () => navigator.mediaDevices.getUserMedia({ video: { ...(media.cameraId ? { deviceId: { exact: media.cameraId } } : {}), width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }, audio: false }));
+      let stream;
+      try { stream = await acquireCamera(entry, media.cameraId); }
+      catch (error) { error.cameraCapture = true; throw error; }
       await attach('video', stream.getVideoTracks());
     }
     if (media.microphone) {
-      const stream = await acquire(id, 'microphone', () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false }));
+      const stream = await acquire(entry, 'microphone', () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false }));
       await attach('microphone', stream.getAudioTracks());
     }
     if (peers.get(id) !== entry) return;
@@ -147,7 +214,7 @@ export function createMediaSharing(bridge, showError) {
     await entry.peer.setLocalDescription(await entry.peer.createOffer());
     if (peers.get(id) !== entry) return;
     bridge.signal({ type: 'signal', watchId: id, description: entry.peer.localDescription.toJSON(), streamRoles: entry.streamRoles });
-    await deviceList(id, permissions);
+    await deviceList(id, permissions, entry.directExtra);
     if (peers.get(id) !== entry) return;
     entry.qualityTimer = setInterval(() => {
       if (entry.qualityBusy || entry.quality !== 'auto' || entry.peer.connectionState !== 'connected') return;
@@ -205,6 +272,19 @@ export function createMediaSharing(bridge, showError) {
     if (message.type === 'watch-start') return start(message, generation);
     const entry = peers.get(message.watchId);
     if (!entry) return;
+    if (message.type === 'watch-extra') {
+      if (message.action === 'start') {
+        startExtra(message, entry).catch(() => {
+          if (entry.extra?.id === message.extraId) stopExtra(entry, message.watchId);
+          else bridge.signal({type:'watch-extra', action:'stop', watchId:message.watchId, extraId:message.extraId});
+        });
+      } else if (entry.extra?.id === message.extraId) stopExtra(entry);
+      return;
+    }
+    if (message.extraId) {
+      if (entry.extra?.id === message.extraId) return applySignal(entry.extra, message);
+      return;
+    }
     if (message.type === 'watch-probe') {
       if (message.action === 'start') return startProbe(message, entry);
       const probe = entry.probe;
@@ -239,6 +319,11 @@ export function createMediaSharing(bridge, showError) {
     const generation = connectionGeneration;
     chain = chain.then(() => handle(message, generation)).catch((error) => {
       if (generation !== connectionGeneration) return;
+      if (message.extraId) {
+        const entry = peers.get(message.watchId);
+        if (entry?.extra?.id === message.extraId) stopExtra(entry, message.watchId);
+        return;
+      }
       if (message.probeId || message.type === 'watch-probe') {
         const entry = peers.get(message.watchId);
         if (entry?.probe?.id === message.probeId) failProbe(message.watchId, entry);
@@ -246,7 +331,7 @@ export function createMediaSharing(bridge, showError) {
       }
       bridge.command('diagnostics',{lastError:({NotAllowedError:'permission-denied',NotFoundError:'device-missing',NotReadableError:'device-busy',OverconstrainedError:'constraints'})[error.name]??'capture-failed'}).catch(()=>{});
       showError(error.message);
-      bridge.signal({ type: 'watch-error', watchId: message.watchId });
+      bridge.signal({ type: 'watch-error', watchId: message.watchId, ...(error.cameraCapture && {failure:'camera'}) });
       stop(message.watchId);
     });
   });
@@ -256,6 +341,6 @@ export function createMediaSharing(bridge, showError) {
     for (const id of [...peers.keys()]) stop(id);
   });
   navigator.mediaDevices.addEventListener('devicechange', () => {
-    for (const id of peers.keys()) bridge.command('media-permissions').then((permissions) => deviceList(id, permissions)).catch((error) => showError(error.message));
+    for (const [id, entry] of peers) bridge.command('media-permissions').then((permissions) => deviceList(id, permissions, entry.directExtra)).catch((error) => showError(error.message));
   });
 }

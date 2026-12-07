@@ -1,0 +1,243 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {_electron, chromium} from 'playwright';
+import {setup} from './helpers.js';
+
+async function until(check) {
+  for (let i = 0; i < 150; i++) {
+    const found = await check();
+    if (found) return found;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('等待学生端状态超时');
+}
+
+test('单画面中继回切直连后启用双画面，保持截图与发送功能', {skip:process.platform !== 'win32', timeout:90_000}, async t => {
+  const turnUrl=process.env.CLASSROOM_TEST_TURN_URL;
+  const {school,origin}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
+  const admin=await school('classroom-image-admin','课堂截图测试学校');
+  const classroom=(await admin('/classrooms',{name:'课堂截图测试班'})).body;
+  const env={...process.env,CLASSROOM_SERVER:origin};
+  delete env.ELECTRON_RUN_AS_NODE;
+  const student=await _electron.launch({
+    args:[resolve('.'),`--classroom-data=${resolve('.data/qa','classroom-images-'+randomUUID())}`,'--background','--use-fake-device-for-media-stream'],
+    env,
+  });
+  t.after(()=>student.close());
+  await student.firstWindow();
+  const control=await until(()=>student.windows().find(page=>page.url().endsWith('/student/index.html')));
+  await control.evaluate(()=>{
+    // Keep this test independent of the real Windows desktop and physical media devices.
+    function videoStream(width, height) {
+      const canvas=document.createElement('canvas');
+      canvas.width=width; canvas.height=height;
+      const ctx=canvas.getContext('2d');
+      let frame=0;
+      const paint=()=>{ctx.fillStyle='#35684a';ctx.fillRect(0,0,width,height);ctx.fillStyle='#dfedb7';ctx.fillRect(frame++%(width-30),75,25,12);};
+      paint();
+      const stream=canvas.captureStream(10);
+      const timer=setInterval(()=>{if(stream.active)paint();else clearInterval(timer);},100);
+      return stream;
+    }
+    navigator.mediaDevices.getDisplayMedia=async()=>videoStream(300,160);
+    navigator.mediaDevices.enumerateDevices=async()=>window.cameraMissing ? [] : [{deviceId:'fixture-camera',kind:'videoinput',label:'测试摄像头'}];
+    navigator.mediaDevices.getUserMedia=async()=>{
+      window.cameraRequested=true;
+      await new Promise(resolve=>{window.releaseCamera=resolve;});
+      return videoStream(256,144);
+    };
+  });
+  await control.getByLabel('学校完整名称或关键词').fill('课堂截图测试学校');
+  await control.getByRole('button',{name:'搜索学校',exact:true}).click();
+  await control.getByLabel('学校',{exact:true}).selectOption({label:'课堂截图测试学校 · 四川省成都市'});
+  await control.getByLabel('班级',{exact:true}).selectOption(classroom.id);
+  await control.getByRole('button',{name:'提交接入申请',exact:true}).click();
+  await control.getByText('等待学校管理员批准接入',{exact:true}).waitFor();
+  const {id:deviceId}=(await admin('/devices')).body.devices[0];
+  assert.equal((await admin('/devices/approval',{deviceIds:[deviceId],replace:false})).status,200);
+  await until(async()=>(await admin('/diagnostics')).body.devices[0]?.online);
+  await control.evaluate(()=>window.student.command('admin',{action:'permissions',username:'classroom-image-admin',password:'school-test-password',camera:true,microphone:false}));
+  await until(async()=>(await admin('/diagnostics')).body.devices[0]?.online);
+
+  const browser=await chromium.launch({channel:'msedge'});
+  t.after(()=>browser.close());
+  async function classroomPage(options, exerciseSwitch = false) {
+    const context=await browser.newContext(options);
+    await context.addCookies([{name:'classroom_session',value:admin.cookie.split('=')[1],url:origin}]);
+    const page=await context.newPage();
+    if (exerciseSwitch) await page.addInitScript(({realTurn}) => {
+      const NativePeer=window.RTCPeerConnection;
+      window.testWatchPeers=[];
+      window.RTCPeerConnection=class extends NativePeer {
+        constructor(configuration) {
+          const hasTurn=configuration.iceServers.some(server=>[server.urls].flat().some(url=>/^turns?:/.test(url)));
+          super(realTurn && hasTurn ? {...configuration,iceTransportPolicy:'relay'} : configuration);
+          window.testWatchPeers.push(this);
+        }
+        async getStats(...args) {
+          const stats=await super.getStats(...args);
+          if (this!==window.forceRelayPeer && (realTurn || this!==window.testWatchPeers[0])) return stats;
+          const marked=new Map(stats);
+          for (const transport of stats.values()) {
+            const pair=stats.get(transport.selectedCandidatePairId);
+            const candidate=stats.get(pair?.remoteCandidateId);
+            if (candidate) marked.set(candidate.id,{...candidate,candidateType:'relay'});
+          }
+          return marked;
+        }
+      };
+    },{realTurn:!!turnUrl});
+    await page.goto(origin+'/#classroom/'+classroom.id);
+    return page;
+  }
+  const desktop=await classroomPage(undefined,true);
+  const save=desktop.locator('.stream-state').getByRole('button',{name:'保存观看截图'});
+  assert.equal(await desktop.locator('.video-surface #capture-frame').count(),0);
+  async function download() {
+    const waiting=desktop.waitForEvent('download');
+    await save.click();
+    const file=await waiting;
+    assert.match(file.suggestedFilename(),/^classroom-.*\.png$/);
+    const bytes=await readFile(await file.path());
+    assert.equal(bytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+    assert.ok(bytes.length>100);
+    return [bytes.readUInt32BE(16),bytes.readUInt32BE(20)];
+  }
+  await desktop.waitForFunction(()=>document.querySelector('#screen-video').videoWidth===300);
+  await desktop.locator('#route[data-route="relay"]').waitFor();
+  assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
+  assert.deepEqual(await download(),[300,160]);
+  await desktop.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await desktop.locator('#route[data-route="direct"]').waitFor();
+  await until(()=>control.evaluate(()=>window.cameraRequested));
+  assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
+  await control.evaluate(()=>window.releaseCamera());
+  await desktop.locator('.video-surface[data-dual][data-extra-main]').waitFor();
+  assert.equal(await desktop.locator('#main-video-label').textContent(),'摄像头');
+  assert.deepEqual(await desktop.evaluate(()=>window.testWatchPeers[2].getConfiguration().iceServers),[]);
+  assert.deepEqual(await download(),[256,144]);
+  await desktop.getByRole('button',{name:'将教室屏幕切换为主画面'}).click();
+  assert.deepEqual(await download(),[300,160]);
+  await desktop.getByRole('button',{name:'将摄像头切换为主画面'}).click();
+  if (turnUrl) {
+    const began=Date.now();
+    await desktop.evaluate(()=>{
+      const primary=window.testWatchPeers[1];
+      Object.defineProperty(primary,'connectionState',{value:'failed'});
+      primary.dispatchEvent(new Event('connectionstatechange'));
+    });
+    await desktop.locator('#route[data-route="relay"]').waitFor();
+    await desktop.waitForFunction(()=>document.querySelector('#screen-video').videoWidth===300);
+    t.diagnostic('本地 TURN 恢复单画面并确认线路用时 ' + (Date.now()-began) + ' ms');
+  } else {
+    await desktop.evaluate(()=>{
+      window.previousPrimary=document.querySelector('#screen-video').srcObject;
+      window.forceRelayPeer=window.testWatchPeers[1];
+    });
+    await desktop.locator('#route[data-route="relay"]').waitFor();
+    assert.equal(await desktop.evaluate(()=>document.querySelector('#screen-video').srcObject===window.previousPrimary),true);
+  }
+  await desktop.locator('#swap-video').waitFor({state:'hidden'});
+  assert.deepEqual(await download(),[300,160]);
+
+  async function makeImage(page,type,width) {
+    const bytes = await page.evaluate(async ({type,width}) => {
+      const canvas=document.createElement('canvas');
+      canvas.width=width; canvas.height=95;
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='#da804d';ctx.fillRect(0,0,width,95);
+      ctx.fillStyle='#132947';ctx.fillRect(10,15,95,45);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,type,0.9));
+      return [...new Uint8Array(await blob.arrayBuffer())];
+    },{type,width});
+    return Buffer.from(bytes);
+  }
+  async function showOnStudent(page,width) {
+    const opening=student.waitForEvent('window');
+    await page.getByRole('button',{name:'发送截图',exact:true}).click();
+    const display=await opening;
+    await display.waitForURL('**/student/image.html');
+    await display.waitForFunction(expected=>document.querySelector('main img')?.naturalWidth===expected,width);
+    await page.getByText('已显示',{exact:true}).waitFor();
+    return display;
+  }
+
+  async function closeStudentImage(display) {
+    const closing=display.waitForEvent('close');
+    await student.evaluate(({BrowserWindow}, url) => {
+      BrowserWindow.getAllWindows().find(window=>window.webContents.getURL()===url).close();
+    },display.url());
+    await closing;
+  }
+
+  async function chooseImage(page, file) {
+    const opening=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'选择截图',exact:true}).click();
+    await (await opening).setFiles(file);
+    await page.getByRole('button',{name:'更换截图',exact:true}).waitFor();
+    await page.getByAltText('待发送截图预览').waitFor();
+  }
+
+  await desktop.getByRole('button',{name:'截图',exact:true}).click();
+  const largePng=Buffer.from(await desktop.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=1850;
+    canvas.height=1120;
+    const ctx=canvas.getContext('2d');
+    const pixels=ctx.createImageData(canvas.width,canvas.height);
+    let state=1234567;
+    for(let i=0;i<pixels.data.length;i+=4){
+      state^=state<<13;
+      state^=state>>>17;
+      state^=state<<5;
+      pixels.data[i]=state&255;
+      pixels.data[i+1]=(state>>>8)&255;
+      pixels.data[i+2]=(state>>>16)&255;
+      pixels.data[i+3]=255;
+    }
+    ctx.putImageData(pixels,0,0);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }),'base64');
+  assert.ok(largePng.length>5*1024*1024);
+  await chooseImage(desktop,{name:'large.png',mimeType:'image/png',buffer:largePng});
+  assert.equal(await desktop.locator('#image-file-status').textContent(),'large.png');
+  const upload=desktop.waitForRequest(request=>request.method()==='POST' && request.url().endsWith('/messages/image'));
+  const display=await showOnStudent(desktop,1850);
+  const request=await upload;
+  assert.equal(request.headers()['content-type'],'image/jpeg');
+  assert.equal(await display.getByRole('button',{name:'关闭截图'}).count(),0);
+  const image=display.locator('main img');
+  const fitWidth=(await image.boundingBox()).width;
+  await display.getByRole('button',{name:'放大',exact:true}).click();
+  assert.ok((await image.boundingBox()).width>fitWidth);
+  assert.ok(await display.locator('main').evaluate(viewport=>viewport.scrollWidth>viewport.clientWidth));
+  assert.equal(await display.locator('#zoom-level').textContent(),'125%');
+  await display.getByRole('button',{name:'缩小',exact:true}).click();
+  assert.equal((await image.boundingBox()).width,fitWidth);
+  await display.locator('main').hover();
+  await display.mouse.wheel(0,-120);
+  await display.getByText('125%',{exact:true}).waitFor();
+  assert.ok((await image.boundingBox()).width>fitWidth);
+  await display.getByRole('button',{name:'适应窗口',exact:true}).click();
+  assert.equal((await image.boundingBox()).width,fitWidth);
+  await display.getByRole('button',{name:'缩小',exact:true}).click();
+  assert.ok((await image.boundingBox()).width<fitWidth);
+  await closeStudentImage(display);
+  await desktop.close();
+
+  await control.evaluate(()=>{window.cameraMissing=true;window.cameraRequested=false;});
+  const mobile=await classroomPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await mobile.locator('#route[data-route="direct"]').waitFor();
+  assert.equal(await mobile.locator('.video-surface[data-dual]').count(),0);
+  await mobile.getByRole('button',{name:'截图',exact:true}).click();
+  const jpeg=await makeImage(mobile,'image/jpeg',168);
+  await chooseImage(mobile,{name:'test.jpg',mimeType:'image/jpeg',buffer:jpeg});
+  const mobileDisplay=await showOnStudent(mobile,168);
+  assert.equal(await mobile.locator('.video-surface[data-dual]').count(),0);
+  assert.equal(await control.evaluate(()=>window.cameraRequested),false);
+  assert.equal(await mobileDisplay.locator('#zoom-level').textContent(),'100%');
+  await closeStudentImage(mobileDisplay);
+});

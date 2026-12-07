@@ -3,6 +3,7 @@ export const $=selector=>document.querySelector(selector);
 const paths={
   '':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   camera:'M2 6h14v12H2z M16 10l6-4v12l-6-4',
+  image:'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M16 8h1',
   text:'M3 4h18v13H10l-5 4v-4H3z',
   microphone:'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4',
   schools:'M2 10l10-7 10 7 M4 10v10h16V10 M10 20v-6h4v6',
@@ -89,8 +90,15 @@ export function showViewer(root,brand,user,c,classes){
       <div class="watch-controls"><div class="segments" role="group" aria-label="画面来源"><button id="screen-mode" aria-pressed="true">${navIcon('devices')}屏幕</button><button id="camera-mode" aria-pressed="false" disabled>${navIcon('camera')}摄像头</button></div>
       <select id="camera-source" aria-label="教室摄像头" hidden><option value="">默认摄像头</option></select>
       <b id="route" class="route"></b><select id="video-quality" aria-label="画质"><option value="auto">画质 · 自动</option><option value="smooth">流畅</option><option value="standard">标准</option><option value="high">高清</option></select></div>
-      <div class="video-surface"><video id="screen-video" autoplay playsinline muted></video><button id="fullscreen" aria-label="全屏">⛶</button></div>
-      <div class="stream-state"><span id="watch-status" role="status"></span><button id="retry-watch" hidden>重新连接</button><span id="video-statistics"></span></div>
+      <div class="video-surface">
+        <video id="screen-video" autoplay playsinline muted></video>
+        <video id="extra-video" autoplay playsinline muted aria-hidden="true"></video>
+        <canvas id="reconnecting-frame" aria-hidden="true" hidden></canvas>
+        <span id="main-video-label" hidden></span>
+        <button type="button" id="swap-video" hidden><span></span><span aria-hidden="true">⇄</span></button>
+        <button type="button" id="fullscreen" aria-label="全屏">⛶</button>
+      </div>
+      <div class="stream-state"><span id="watch-status" role="status"></span><button id="retry-watch" hidden>重新连接</button><span id="video-statistics"></span><button type="button" id="capture-frame" disabled>${navIcon('image')}保存观看截图</button></div>
       <div class="audio-row"><label>系统声音<input id="request-system-audio" type="checkbox" aria-label="接收系统声音"></label>
         <label>教室麦克风<input id="request-microphone" aria-label="接收教室麦克风" type="checkbox" disabled></label>
         <button id="resume-audio" hidden>点此播放声音</button></div>
@@ -98,11 +106,17 @@ export function showViewer(root,brand,user,c,classes){
       <audio id="remote-system-audio" hidden></audio><audio id="remote-microphone-audio" hidden></audio></section>
     <section class="composer paper">
       <h2>班级通知</h2>
-      <div class="segments"><button id="text-tab" aria-pressed="true">${navIcon('text')}弹幕</button><button id="voice-tab" aria-pressed="false">${navIcon('microphone')}语音</button></div>
+      <div class="segments"><button id="text-tab" aria-pressed="true">${navIcon('text')}弹幕</button><button id="voice-tab" aria-pressed="false">${navIcon('microphone')}语音</button><button id="image-tab" aria-pressed="false">截图</button></div>
       <form id="text-message"><div class="write"><textarea aria-label="通知内容" name="text" maxlength="200" rows="4" required placeholder="输入通知内容"></textarea><small id="counter">0 / 200</small></div>
         <button aria-label="发送弹幕">发送弹幕给${name}</button></form>
       <div id="voice-pane" hidden><p>录完可试听，最长 60 秒。</p><div class="between"><button id="record-voice" class="secondary">开始录音</button><span id="record-duration">00:00</span></div><audio id="voice-preview" controls hidden></audio>
         <button id="send-voice" aria-label="发送语音" disabled>发送语音给${name}</button></div>
+      <div id="image-pane" hidden>
+        <input id="image-file" type="file" accept="image/png,image/jpeg" hidden>
+        <button type="button" id="choose-image" aria-describedby="image-file-status">${navIcon('image')}<span>选择截图</span></button>
+        <p id="image-file-status" role="status">PNG 或 JPG</p>
+        <img id="image-preview" alt="待发送截图预览" hidden>
+        <button type="button" id="send-image" aria-label="发送截图" disabled>发送截图给${name}</button></div>
       <section id="results-pane" hidden><h3>本次发送</h3><div id="message-results" role="status"></div></section>
     </section></div>
   </main>`;
@@ -115,15 +129,19 @@ export function showViewer(root,brand,user,c,classes){
   text.onblur=()=>{ expandTimer=setTimeout(()=>grid.classList.remove('composing'),350); };
   text.oninput=count;
   $('#text-message').onreset=()=>$('#counter').textContent='0 / 200';
-  for(const voice of [false,true])$(voice?'#voice-tab':'#text-tab').onclick=()=>{
-    $('#voice-tab').setAttribute('aria-pressed',voice);
-    $('#text-tab').setAttribute('aria-pressed',!voice);
-    $('#text-message').hidden=voice;$('#voice-pane').hidden=!voice;
-    if(!voice)$('#voice-preview').pause();
+  const panes={text:$('#text-message'),voice:$('#voice-pane'),image:$('#image-pane')};
+  for(const active of Object.keys(panes))$(`#${active}-tab`).onclick=()=>{
+    for(const [kind,pane] of Object.entries(panes)){
+      $(`#${kind}-tab`).setAttribute('aria-pressed',kind===active);
+      pane.hidden=kind!==active;
+    }
+    if(active!=='voice')$('#voice-preview').pause();
   };
   $('#fullscreen').onclick=()=>{
     const video=$('#screen-video');
-    if(video.requestFullscreen)video.requestFullscreen().catch(()=>video.webkitEnterFullscreen?.());
+    const surface=video.parentElement;
+    if(document.fullscreenElement===surface)document.exitFullscreen().catch(()=>{});
+    else if(surface.requestFullscreen)surface.requestFullscreen().catch(()=>video.webkitEnterFullscreen?.());
     else video.webkitEnterFullscreen?.();
   };
 }
