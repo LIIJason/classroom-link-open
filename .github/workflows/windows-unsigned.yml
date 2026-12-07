@@ -1,0 +1,59 @@
+name: Windows unsigned build
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    if: github.repository == 'LIIJason/classroom-link-open' && github.ref == 'refs/heads/public-release'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - name: Check out the workflow commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+
+      - name: Build and verify the unsigned installer
+        shell: pwsh
+        run: |
+          npm install --global pnpm@11.25.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm run check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm exec electron-builder --win nsis --x64 --publish never --config.win.signAndEditExecutable=true --config.win.signExecutable=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkg = Get-Content -Raw -LiteralPath package.json | ConvertFrom-Json
+          $installer = Get-Item -LiteralPath "student/release/ClassroomStudent-Setup-$($pkg.version)-x64.exe" -ErrorAction Stop
+          $main = Get-Item -LiteralPath 'student/release/win-unpacked/ClassroomStudent.exe' -ErrorAction Stop
+          foreach ($file in @($installer, $main)) {
+            if ($file.VersionInfo.ProductName -ne $pkg.build.productName -or $file.VersionInfo.ProductVersion -notin @($pkg.version, "$($pkg.version).0")) {
+              throw "Unexpected product metadata in $($file.Name)"
+            }
+            if ((Get-AuthenticodeSignature -LiteralPath $file.FullName).Status -ne 'NotSigned') {
+              throw "Unexpected signature on unsigned build output: $($file.Name)"
+            }
+          }
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($installer.Name)" | Set-Content -LiteralPath "$($installer.FullName).sha256" -Encoding ascii
+
+      - name: Store the installer and checksum as a workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: classroom-student-unsigned-windows-x64
+          if-no-files-found: error
+          path: |
+            student/release/ClassroomStudent-Setup-*-x64.exe
+            student/release/ClassroomStudent-Setup-*-x64.exe.sha256
