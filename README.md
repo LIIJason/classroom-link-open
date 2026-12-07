@@ -4,6 +4,8 @@
 
 源码采用 [Apache-2.0 许可证](LICENSE)。安装、使用和改进建议可在本项目 GitHub 仓库的 Issues 提交。
 
+[Code signing policy](CODE-SIGNING-POLICY.md) · [隐私说明](PRIVACY.md)
+
 ## 本地运行
 
 使用 Node.js 24，首次安装依赖后下载 Electron 运行时。
