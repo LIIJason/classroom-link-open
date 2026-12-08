@@ -71,7 +71,9 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
   const choose = document.querySelector('#choose-image');
   const chooseLabel = choose.querySelector('span');
   const status = document.querySelector('#image-file-status');
+  const selection = document.querySelector('#image-selection');
   const preview = document.querySelector('#image-preview');
+  const cancel = document.querySelector('#cancel-image');
   const send = document.querySelector('#send-image');
   let selected, previewUrl, revision = 0, uploading = false, disposed = false;
 
@@ -80,7 +82,7 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = undefined;
     preview.removeAttribute('src');
-    preview.hidden = true;
+    selection.hidden = true;
     chooseLabel.textContent = '选择截图';
     status.textContent = 'PNG 或 JPG';
     send.disabled = true;
@@ -97,7 +99,7 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
       selected = {blob, id:crypto.randomUUID()};
       previewUrl = URL.createObjectURL(blob);
       preview.src = previewUrl;
-      preview.hidden = false;
+      selection.hidden = false;
       chooseLabel.textContent = '更换截图';
       status.textContent = file.name;
       send.disabled = false;
@@ -115,10 +117,16 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
     if (file) select(file);
   };
   choose.onclick = () => input.click();
+  cancel.onclick = () => {
+    revision++;
+    input.value = '';
+    clear();
+    choose.focus();
+  };
   send.onclick = async () => {
     if (!selected || uploading) return;
     uploading = true;
-    send.disabled = choose.disabled = true;
+    send.disabled = choose.disabled = cancel.disabled = true;
     try {
       const result = await api(`/classrooms/${classroomId}/messages/image`, selected.blob, {headers:{'X-Message-Id':selected.id}});
       if (!disposed) {
@@ -130,7 +138,7 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
     } finally {
       uploading = false;
       if (!disposed) {
-        choose.disabled = false;
+        choose.disabled = cancel.disabled = false;
         send.disabled = !selected;
       }
     }

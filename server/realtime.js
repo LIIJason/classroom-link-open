@@ -13,6 +13,9 @@ const viewerProbeFailures = new Set([
   'video-not-ready', 'switch-unconfirmed', 'probe-error',
 ]);
 const relayCandidate = /^(?:a=)?candidate:[^\r\n]*\styp\s+relay(?:\s|$)/im;
+const validMediaId = id => typeof id === 'string' && id.length <= 256;
+const validMediaList = list => Array.isArray(list) && list.length <= 32 &&
+  list.every(item => item && validMediaId(item.id) && typeof item.label === 'string' && item.label.length <= 160);
 
 export function createRealtimeHub(server, database, options = {}) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 });
@@ -144,8 +147,11 @@ export function createRealtimeHub(server, database, options = {}) {
         const schoolWatches = [...watches.values()].filter(watch=>watch.schoolId===user.schoolId && watch.viewer!==connection).length;
         if (schoolLimit !== -1 && schoolWatches >= schoolLimit) throw new HttpError(429,'本校同时观看数量已达限额，请稍后再试');
         const media = message.media ?? { source: 'screen', systemAudio: true, microphone: false };
-        if (!media || !['screen', 'camera'].includes(media.source) || typeof media.systemAudio !== 'boolean' || typeof media.microphone !== 'boolean' || (media.cameraId !== undefined && (typeof media.cameraId !== 'string' || media.cameraId.length > 256))) throw new HttpError(400, '无效媒体来源');
-        const selection = { source: media.source, systemAudio: media.systemAudio, microphone: media.microphone, ...(media.source === 'camera' && media.cameraId ? { cameraId: media.cameraId } : {}) };
+        if (!media || !['screen', 'camera'].includes(media.source) || typeof media.systemAudio !== 'boolean' || typeof media.microphone !== 'boolean' ||
+            (media.cameraId !== undefined && !validMediaId(media.cameraId)) || (media.microphoneId !== undefined && !validMediaId(media.microphoneId))) throw new HttpError(400, '无效媒体来源');
+        const selection = { source: media.source, systemAudio: media.systemAudio, microphone: media.microphone,
+          ...(media.source === 'camera' && media.cameraId && { cameraId: media.cameraId }),
+          ...(media.microphone && media.microphoneId && { microphoneId: media.microphoneId }) };
         if (media.quality !== undefined) {
           if (!qualityModes.includes(media.quality)) throw new HttpError(400, '无效画质');
           selection.quality = media.quality;
@@ -261,14 +267,34 @@ export function createRealtimeHub(server, database, options = {}) {
       send(watch.viewer, { type: 'quality-result', watchId: message.watchId, quality: message.quality, ok: message.ok });
       return;
     }
+    if (message.type === 'watch-microphone') {
+      const {watchId, requestId, microphoneId} = message;
+      if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) throw new HttpError(400, '无效麦克风切换请求');
+      const result = {type:'microphone-result', watchId, requestId};
+      if (device) {
+        if (watch.microphoneRequest !== requestId || typeof message.ok !== 'boolean') return;
+        watch.microphoneRequest = undefined;
+        send(watch.viewer, {...result, ok:message.ok});
+      } else if (watch.sources.microphone && watch.microphoneIds?.has(microphoneId)) {
+        watch.microphoneRequest = requestId;
+        send(devices.get(watch.deviceId), {type:'watch-microphone', watchId, requestId, microphoneId});
+      } else send(watch.viewer, {...result, ok:false});
+      return;
+    }
     if (device && message.type === 'media-devices') {
-      if (!Array.isArray(message.cameras) || message.cameras.length > 32 || message.cameras.some((camera) => !camera || typeof camera.id !== 'string' || camera.id.length > 256 || typeof camera.label !== 'string' || camera.label.length > 160) || typeof message.microphoneAllowed !== 'boolean' || typeof message.cameraAllowed !== 'boolean') throw new HttpError(400, '无效媒体设备列表');
+      if (!validMediaList(message.cameras) || (message.microphones !== undefined && !validMediaList(message.microphones)) ||
+          typeof message.microphoneAllowed !== 'boolean' || typeof message.cameraAllowed !== 'boolean') throw new HttpError(400, '无效媒体设备列表');
       watch.directProbe = message.directProbe === true;
       watch.directExtra = message.directExtra === true;
       watch.extraAvailable = watch.directExtra && message.cameraAllowed && (watch.sources.source === 'camera' || message.cameras.length > 0);
       if (!watch.extraAvailable) stopExtra(watch, message.watchId);
       reportUnsupportedProbe(watch);
-      send(watch.viewer, { type: 'media-devices', watchId: message.watchId, cameras: message.cameras, microphoneAllowed: message.microphoneAllowed, cameraAllowed: message.cameraAllowed, directProbe: watch.directProbe, directExtra: watch.directExtra });
+      const microphones = message.microphoneAllowed ? message.microphones : undefined;
+      watch.microphoneIds = microphones && new Set(['', ...microphones.map(item => item.id)]);
+      send(watch.viewer, { type: 'media-devices', watchId: message.watchId, cameras: message.cameras,
+        microphoneAllowed: message.microphoneAllowed, cameraAllowed: message.cameraAllowed,
+        directProbe: watch.directProbe, directExtra: watch.directExtra, microphones,
+        ...(microphones && watch.sources.microphone && validMediaId(message.activeMicrophone) && {activeMicrophone: message.activeMicrophone}) });
       return;
     }
     if (message.type === 'watch-end' || message.type === 'watch-error') {

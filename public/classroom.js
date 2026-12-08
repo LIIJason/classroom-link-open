@@ -31,6 +31,11 @@ export function mountClassroom(classroom, notify) {
   const cameraSelect = document.querySelector('#camera-source');
   const systemSelect = document.querySelector('#request-system-audio');
   const microphoneSelect = document.querySelector('#request-microphone');
+  const microphoneSource = $('#microphone-source');
+  const microphoneStatus = $('#microphone-status');
+  const dualSelect = $('#request-dual-view');
+  try { dualSelect.checked = localStorage.getItem('classroom-dual-view') === 'true'; } catch {}
+  let microphoneId = '', pendingMicrophone;
   let streamRoles = {};
   let lastGood,selection,restoreOnFailure=false,changeTimer;
   let lastRoute=null,routeSentAt=0;
@@ -77,7 +82,7 @@ export function mountClassroom(classroom, notify) {
     if (route === 'direct') {
       hadDirect = true;
       directSince ??= Date.now();
-      if (extraAllowed && Date.now() - directSince >= 2000 && video.readyState >= 2 && video.videoWidth) extra.start(watchId, cameraSelect.value);
+      if (dualSelect.checked && extraAllowed && Date.now() - directSince >= 2000 && video.readyState >= 2 && video.videoWidth) extra.start(watchId, cameraSelect.value);
     } else {
       if (route === 'relay') hadDirect = false;
       directSince = null;
@@ -158,6 +163,9 @@ export function mountClassroom(classroom, notify) {
     hadDirect=false;
     directSince=null;
     extraAllowed=false;
+    pendingMicrophone = undefined;
+    microphoneSource.hidden = microphoneSource.disabled = true;
+    microphoneStatus.textContent = '';
     if(!disposed){$('#route').textContent=''; delete $('#route').dataset.route; resume.hidden=true;}
     peer?.close();
     peer = null;
@@ -241,7 +249,7 @@ export function mountClassroom(classroom, notify) {
     watchStatus.textContent = keepFrame === true ? '正在恢复单画面…' : '正在连接学生端…';
     retry.hidden=true;
     activeSource = source;
-    selection={source,cameraId:cameraSelect.value,systemAudio:systemSelect.checked,microphone:microphoneSelect.checked,quality:qualitySelect.value};
+    selection={source,cameraId:cameraSelect.value,systemAudio:systemSelect.checked,microphone:microphoneSelect.checked,microphoneId,quality:qualitySelect.value};
     qualityStatus.textContent = '等待学生端确认画质';
     protectionLevel = 'normal';
     const connection = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/socket`);
@@ -289,7 +297,22 @@ export function mountClassroom(classroom, notify) {
           applyLayout();
           microphoneSelect.disabled = !message.microphoneAllowed;
           if (!message.microphoneAllowed) microphoneSelect.checked = false;
+          if (!pendingMicrophone && typeof message.activeMicrophone === 'string' && microphoneId !== message.activeMicrophone) {
+            microphoneId = message.activeMicrophone;
+            microphoneStatus.textContent = '所选麦克风不可用，已使用默认麦克风。';
+          }
+          microphoneSource.replaceChildren(new Option('默认麦克风', ''));
+          for (const item of message.microphones ?? []) if (item.id) microphoneSource.add(new Option(item.label, item.id));
+          const currentSource = pendingMicrophone?.requested ?? microphoneId;
+          if (currentSource && ![...microphoneSource.options].some(option => option.value === currentSource)) {
+            microphoneSource.add(new Option('所选麦克风暂不可用', currentSource));
+          }
+          microphoneSource.value = currentSource;
+          microphoneSource.hidden = !message.microphoneAllowed || !Array.isArray(message.microphones);
+          microphoneSource.disabled = microphoneSource.hidden || !!pendingMicrophone;
           $('#media-permission-status').textContent=[!message.cameraAllowed&&'摄像头未授权',!message.microphoneAllowed&&'麦克风未授权'].filter(Boolean).join(' · ');
+        } else if (message.type === 'microphone-result' && message.watchId === watchId && pendingMicrophone?.requestId === message.requestId) {
+          finishMicrophoneSwitch(message.ok);
         } else if (message.type === 'server-protection') {
           protectionLevel = message.level;
           qualityStatus.textContent = protectionLevel === 'normal' ? '服务器负载已恢复，正在恢复所选画质' : '服务器负载较高，已临时切换为流畅画质';
@@ -337,7 +360,37 @@ export function mountClassroom(classroom, notify) {
   cameraMode.onclick=()=>selectVideo('camera');
   cameraSelect.onchange=()=>{
     if (source === 'camera') changeMedia();
-    else extra.restart();
+    else if (dualSelect.checked) extra.restart();
+  };
+  dualSelect.onchange = () => {
+    try { localStorage.setItem('classroom-dual-view', String(dualSelect.checked)); } catch {}
+    if (!dualSelect.checked) extra.restart();
+    else if (lastRoute === 'direct') publishRoute(lastRoute);
+  };
+  function finishMicrophoneSwitch(ok) {
+    if (ok) {
+      microphoneId = pendingMicrophone.requested;
+      selection.microphoneId = microphoneId;
+    }
+    pendingMicrophone = undefined;
+    microphoneSource.value = microphoneId;
+    microphoneSource.disabled = microphoneSource.hidden;
+    microphoneStatus.textContent = ok ? '已切换麦克风。' : '麦克风切换失败，请检查设备后重试。';
+  }
+  microphoneSource.onchange = () => {
+    const requested = microphoneSource.value;
+    if (!microphoneSelect.checked || changeTimer) { microphoneId = requested; return; }
+    if (peer?.connectionState !== 'connected' || !audioPlayers.microphone.srcObject) {
+      microphoneSource.value = microphoneId;
+      microphoneStatus.textContent = '请等教室麦克风连接后再切换。';
+      return;
+    }
+    const requestId = crypto.randomUUID();
+    pendingMicrophone = {requestId, requested};
+    microphoneSource.disabled = true;
+    microphoneStatus.textContent = '正在切换麦克风…';
+    signal({type:'watch-microphone', watchId, requestId, microphoneId:requested});
+    later(() => { if (pendingMicrophone?.requestId === requestId) finishMicrophoneSwitch(false); }, 15_000);
   };
   systemSelect.onchange=microphoneSelect.onchange=changeMedia;
   qualitySelect.onchange = () => {

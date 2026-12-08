@@ -15,19 +15,21 @@ async function until(operation, timeout = 20_000) {
   throw new Error('等待媒体状态超时');
 }
 
-test('学校管理员开启媒体权限；独立音轨、多摄像头切换与管理员退出', { skip: process.env.RUN_STUDENT_TEST !== '1', timeout: 100_000 }, async (t) => {
+test('独立音轨、麦克风切换保持画面、摄像头切换与管理员退出', { skip: process.env.RUN_STUDENT_TEST !== '1', timeout: 100_000 }, async (t) => {
   const { school, origin } = await setup(t);
   const admin = await school('media-admin');
   const classroom = (await admin('/classrooms', { name: '媒体测试班' })).body;
   const env = { ...process.env, CLASSROOM_SERVER: origin };
   delete env.ELECTRON_RUN_AS_NODE;
-  await mkdir('.data/qa', { recursive: true });
+  const profile=resolve('.data',`media-test-${randomUUID()}`);
+  await mkdir(profile, { recursive: true });
   const frame = Buffer.concat([Buffer.from('FRAME\n'), Buffer.alloc(320 * 240, 90), Buffer.alloc(320 * 240 / 2, 128)]);
-  const cameraFile = resolve('.data/qa/synthetic-camera.y4m');
+  const cameraFile = resolve(profile,'synthetic-camera.y4m');
   await writeFile(cameraFile, Buffer.concat([Buffer.from('YUV4MPEG2 W320 H240 F20:1 Ip A1:1 C420\n'), ...Array(40).fill(frame)]));
-  const electron = await _electron.launch({ args: [resolve('.'), `--classroom-data=${resolve('.data', `media-test-${randomUUID()}`)}`, '--background', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${cameraFile}`], env });
+  const electron = await _electron.launch({ args: [resolve('.'), `--classroom-data=${profile}`, '--background', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${cameraFile}`], env });
   let exited = false;
   t.after(async () => { if (!exited) await electron.close(); });
+  t.diagnostic(`学生端 PID ${await electron.evaluate(()=>process.pid)}，回环服务 ${origin}`);
   await electron.firstWindow();
   await electron.evaluate(({Tray})=>{
     const original=Tray.prototype.setToolTip;
@@ -86,14 +88,25 @@ test('学校管理员开启媒体权限；独立音轨、多摄像头切换与�
     const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     window.testMediaStreams = [];
     window.testCameraSelections = [];
+    window.testMicrophoneSelections = [];
     navigator.mediaDevices.getDisplayMedia=({audio})=>original({video:true,audio});
-    navigator.mediaDevices.enumerateDevices = async () => ['test-camera-a', 'test-camera-b'].map((id, index) => ({ kind: 'videoinput', deviceId: id, label: `测试摄像头 ${index + 1}` }));
+    navigator.mediaDevices.enumerateDevices = async () => [
+      ...['test-camera-a', 'test-camera-b'].map((id, index) => ({ kind: 'videoinput', deviceId: id, label: `测试摄像头 ${index + 1}` })),
+      ...['test-mic-a', 'test-mic-b', 'test-mic-busy'].map((id, index) => ({kind:'audioinput',deviceId:id,label:`测试麦克风 ${index+1}`})),
+    ];
     navigator.mediaDevices.getUserMedia = async (constraints) => {
       if (window.failCamera && constraints.video) throw new DOMException('Device busy','NotReadableError');
       if (constraints.video?.deviceId) {
         window.testCameraSelections.push(constraints.video.deviceId.exact);
         constraints = { ...constraints, video: { ...constraints.video } };
         delete constraints.video.deviceId;
+      }
+      if (constraints.audio?.deviceId) {
+        const requested=constraints.audio.deviceId.exact;
+        if (requested==='test-mic-busy') throw new DOMException('Device busy','NotReadableError');
+        window.testMicrophoneSelections.push(requested);
+        constraints={...constraints,audio:{...constraints.audio}};
+        delete constraints.audio.deviceId;
       }
       const stream = await original(constraints);
       window.testMediaStreams.push(stream);
@@ -115,10 +128,31 @@ test('学校管理员开启媒体权限；独立音轨、多摄像头切换与�
   await control.evaluate(()=>window.failCamera=false);
   await page.getByRole('button',{name:'摄像头',exact:true}).click();
   await page.getByLabel('接收系统声音').check();
+  const microphoneSource=page.getByLabel('教室麦克风来源',{exact:true});
+  await microphoneSource.selectOption('test-mic-a');
   await page.getByLabel('接收教室麦克风', { exact: true }).check();
   await page.waitForFunction(() => document.querySelector('#screen-video')?.videoWidth > 0 && document.querySelector('#remote-microphone-audio')?.srcObject?.getAudioTracks().length === 1);
   assert.equal(await page.locator('#remote-system-audio').evaluate((audio) => audio.srcObject.getAudioTracks().length), 1);
   await waitForSharingTooltip('共享中：系统声音、麦克风、摄像头 · 1 人');
+  const beforeSwitch=await page.evaluate(()=>({
+    video:document.querySelector('#screen-video').srcObject.id,
+    frame:document.querySelector('#screen-video').currentTime,
+    microphone:document.querySelector('#remote-microphone-audio').srcObject.id,
+  }));
+  const originalSender=await control.evaluate(()=>window.qualityPeers.find(peer=>peer.connectionState==='connected').getSenders().filter(sender=>sender.track.kind==='audio').at(-1).track.id);
+  await microphoneSource.selectOption('test-mic-b');
+  await page.getByText('已切换麦克风。',{exact:true}).waitFor();
+  await page.waitForFunction(({video,frame,microphone})=>{
+    const active=document.querySelector('#screen-video');
+    return active.srcObject?.id===video && active.currentTime>frame &&
+      document.querySelector('#remote-microphone-audio').srcObject?.id===microphone;
+  },beforeSwitch);
+  assert.notEqual(await control.evaluate(()=>window.qualityPeers.find(peer=>peer.connectionState==='connected').getSenders().filter(sender=>sender.track.kind==='audio').at(-1).track.id),originalSender);
+  assert.deepEqual(await control.evaluate(()=>window.testMicrophoneSelections),['test-mic-a','test-mic-b']);
+  await microphoneSource.selectOption('test-mic-busy');
+  await page.getByText(/麦克风切换失败/).waitFor();
+  assert.equal(await microphoneSource.inputValue(),'test-mic-b');
+  assert.equal(await page.locator('#screen-video').evaluate(video=>video.srcObject.id),beforeSwitch.video);
   await page.getByLabel('教室摄像头', { exact: true }).selectOption('test-camera-b');
   await page.getByLabel('接收系统声音', { exact: true }).uncheck();
   await page.waitForFunction(()=>!document.querySelector('#remote-system-audio').srcObject);

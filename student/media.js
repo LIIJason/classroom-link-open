@@ -23,6 +23,8 @@ export function createMediaSharing(bridge, showError) {
     stopExtra(entry);
     entry.peer.close();
     releaseCaptures(entry);
+    if (entry.microphoneOwner) releaseCaptures(entry.microphoneOwner);
+    if (entry.pendingMicrophone) releaseCaptures(entry.pendingMicrophone);
     publish();
   }
   function releaseCaptures(owner) {
@@ -113,6 +115,61 @@ export function createMediaSharing(bridge, showError) {
   function acquireCamera(owner, cameraId) {
     return acquire(owner, `camera:${cameraId || 'default'}`, () => navigator.mediaDevices.getUserMedia({ video: { ...(cameraId ? { deviceId: { exact: cameraId } } : {}), width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } }, audio: false }));
   }
+  function microphoneOwner(entry) {
+    const owner = {resources:new Map(), captureEnded(key) {
+      if (resources.get(key) === owner.resources.get(key)) resources.delete(key);
+      if (entry.microphoneOwner === owner) showError('教室麦克风已断开，可切换其他麦克风。');
+    }};
+    return owner;
+  }
+  async function acquireMicrophone(owner, id) {
+    const stream = await acquire(owner, `microphone:${id}`, () => navigator.mediaDevices.getUserMedia({
+      video:false, audio:{echoCancellation:true, noiseSuppression:true, ...(id && {deviceId:{exact:id}})},
+    }));
+    const track = stream.getAudioTracks()[0];
+    if (track?.readyState !== 'live') throw new Error('麦克风采集不可用');
+    return track;
+  }
+  function switchMicrophone(message, entry) {
+    const {watchId, requestId, microphoneId} = message;
+    const reply = ok => bridge.signal({type:'watch-microphone', watchId, requestId, ok});
+    if (!entry.microphoneSender || entry.pendingMicrophone) return reply(false);
+    if (entry.microphoneId === microphoneId && entry.microphoneTrack.track.readyState === 'live') return reply(true);
+    const owner = entry.pendingMicrophone = microphoneOwner(entry);
+    let timer;
+    const capture = (async () => {
+      if (!(await bridge.command('media-permissions')).microphone) throw new Error('麦克风未授权');
+      return acquireMicrophone(owner, microphoneId);
+    })();
+    const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('麦克风响应超时')), 9000); });
+    function finish(ok) {
+      clearTimeout(timer);
+      entry.pendingMicrophone = undefined;
+      if (!ok) releaseCaptures(owner);
+      if (peers.get(watchId) === entry) reply(ok);
+    }
+    Promise.race([capture, deadline]).then(track => {
+      // Apply against the current sender once any pending direct-route promotion is done.
+      chain = chain.then(async () => {
+        if (entry.released || track.readyState !== 'live') return finish(false);
+        await entry.microphoneSender.replaceTrack(track);
+        if (entry.released) return finish(false);
+        if (entry.probe?.microphoneSender) {
+          try { await entry.probe.microphoneSender.replaceTrack(track); }
+          catch { failProbe(watchId, entry); }
+        }
+        if (entry.released) return finish(false);
+        const record = entry.microphoneTrack;
+        record.stream.removeTrack(record.track);
+        record.stream.addTrack(track);
+        record.track = track;
+        releaseCaptures(entry.microphoneOwner);
+        entry.microphoneOwner = owner;
+        entry.microphoneId = microphoneId;
+        finish(true);
+      }).catch(() => finish(false));
+    }, () => finish(false));
+  }
   async function startExtra(message, entry) {
     const {watchId, extraId} = message;
     if (entry.extra?.id === extraId) return;
@@ -152,11 +209,16 @@ export function createMediaSharing(bridge, showError) {
       fail();
     }
   }
-  async function deviceList(watchId, permissions, directExtra) {
+  async function deviceList(watchId, permissions, directExtra, activeMicrophone) {
     const generation = connectionGeneration;
-    const devices = permissions.camera ? await navigator.mediaDevices.enumerateDevices() : [];
+    const devices = permissions.camera || permissions.microphone ? await navigator.mediaDevices.enumerateDevices().catch(() => []) : [];
     if (generation !== connectionGeneration) return;
-    bridge.signal({ type: 'media-devices', watchId, directProbe: true, ...(directExtra && {directExtra:true}), cameraAllowed: permissions.camera, microphoneAllowed: permissions.microphone, cameras: devices.filter((device) => device.kind === 'videoinput').slice(0, 32).map((device, index) => ({ id: device.deviceId, label: (device.label || `摄像头 ${index + 1}`).slice(0, 160) })) });
+    const list = (kind, name) => devices.filter(device => device.kind === kind && (kind === 'videoinput' || device.deviceId))
+      .slice(0, 32).map((device, index) => ({id:device.deviceId, label:(device.label || `${name} ${index+1}`).slice(0,160)}));
+    bridge.signal({type:'media-devices', watchId, directProbe:true, ...(directExtra && {directExtra:true}),
+      cameraAllowed:permissions.camera, microphoneAllowed:permissions.microphone,
+      cameras: permissions.camera ? list('videoinput', '摄像头') : [],
+      ...(permissions.microphone && {microphones:list('audioinput', '麦克风').filter(item => item.id !== 'default'), activeMicrophone})});
   }
   async function start(message, generation) {
     const id = message.watchId;
@@ -181,8 +243,13 @@ export function createMediaSharing(bridge, showError) {
       const stream = new MediaStream(tracks);
       entry.streamRoles[role] = stream.id;
       for (const track of tracks) {
-        entry.tracks.push({ track, stream });
+        const record = { track, stream };
+        entry.tracks.push(record);
         const sender = entry.peer.addTrack(track, stream);
+        if (role === 'microphone') {
+          entry.microphoneTrack = record;
+          entry.microphoneSender = sender;
+        }
         if (track.kind === 'video') {
           track.contentHint = media.source === 'screen' ? 'detail' : 'motion';
           entry.videoSender = sender;
@@ -202,8 +269,18 @@ export function createMediaSharing(bridge, showError) {
       await attach('video', stream.getVideoTracks());
     }
     if (media.microphone) {
-      const stream = await acquire(entry, 'microphone', () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false }));
-      await attach('microphone', stream.getAudioTracks());
+      entry.microphoneId = media.microphoneId ?? '';
+      entry.microphoneOwner = microphoneOwner(entry);
+      let track;
+      try { track = await acquireMicrophone(entry.microphoneOwner, entry.microphoneId); }
+      catch (error) {
+        if (!entry.microphoneId || entry.released) throw error;
+        releaseCaptures(entry.microphoneOwner);
+        entry.microphoneOwner = microphoneOwner(entry);
+        entry.microphoneId = '';
+        track = await acquireMicrophone(entry.microphoneOwner, '');
+      }
+      await attach('microphone', [track]);
     }
     if (peers.get(id) !== entry) return;
     const primary = entry.peer;
@@ -214,7 +291,7 @@ export function createMediaSharing(bridge, showError) {
     await entry.peer.setLocalDescription(await entry.peer.createOffer());
     if (peers.get(id) !== entry) return;
     bridge.signal({ type: 'signal', watchId: id, description: entry.peer.localDescription.toJSON(), streamRoles: entry.streamRoles });
-    await deviceList(id, permissions, entry.directExtra);
+    await deviceList(id, permissions, entry.directExtra, entry.microphoneId);
     if (peers.get(id) !== entry) return;
     entry.qualityTimer = setInterval(() => {
       if (entry.qualityBusy || entry.quality !== 'auto' || entry.peer.connectionState !== 'connected') return;
@@ -248,9 +325,11 @@ export function createMediaSharing(bridge, showError) {
     peer.onconnectionstatechange = () => {
       if (entry.probe === probe && peer.connectionState === 'failed') failProbe(watchId, entry);
     };
-    for (const { track, stream } of entry.tracks) {
+    for (const record of entry.tracks) {
+      const {track, stream} = record;
       const sender = peer.addTrack(track, stream);
       if (track.kind === 'video') probe.videoSender = sender;
+      if (record === entry.microphoneTrack) probe.microphoneSender = sender;
     }
     await setEncoding(probe, qualityLevel('smooth'), true);
     await peer.setLocalDescription(await peer.createOffer());
@@ -272,6 +351,7 @@ export function createMediaSharing(bridge, showError) {
     if (message.type === 'watch-start') return start(message, generation);
     const entry = peers.get(message.watchId);
     if (!entry) return;
+    if (message.type === 'watch-microphone') return switchMicrophone(message, entry);
     if (message.type === 'watch-extra') {
       if (message.action === 'start') {
         startExtra(message, entry).catch(() => {
@@ -297,6 +377,7 @@ export function createMediaSharing(bridge, showError) {
         entry.probeId = probe.id;
         entry.peer = probe.peer;
         entry.videoSender = probe.videoSender;
+        entry.microphoneSender = probe.microphoneSender;
         entry.candidates = probe.candidates;
         monitorPrimary(message.watchId, entry);
         previous.close();
@@ -341,6 +422,6 @@ export function createMediaSharing(bridge, showError) {
     for (const id of [...peers.keys()]) stop(id);
   });
   navigator.mediaDevices.addEventListener('devicechange', () => {
-    for (const [id, entry] of peers) bridge.command('media-permissions').then((permissions) => deviceList(id, permissions, entry.directExtra)).catch((error) => showError(error.message));
+    for (const [id, entry] of peers) bridge.command('media-permissions').then((permissions) => deviceList(id, permissions, entry.directExtra, entry.microphoneId)).catch((error) => showError(error.message));
   });
 }

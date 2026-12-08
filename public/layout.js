@@ -101,8 +101,10 @@ export function showViewer(root,brand,user,c,classes){
       <div class="stream-state"><span id="watch-status" role="status"></span><button id="retry-watch" hidden>重新连接</button><span id="video-statistics"></span><button type="button" id="capture-frame" disabled>${navIcon('image')}保存观看截图</button></div>
       <div class="audio-row"><label>系统声音<input id="request-system-audio" type="checkbox" aria-label="接收系统声音"></label>
         <label>教室麦克风<input id="request-microphone" aria-label="接收教室麦克风" type="checkbox" disabled></label>
+        <select id="microphone-source" aria-label="教室麦克风来源" hidden disabled></select>
+        <label><input id="request-dual-view" type="checkbox">直连时显示双画面</label>
         <button id="resume-audio" hidden>点此播放声音</button></div>
-      <div id="media-permission-status" role="status"></div><div id="quality-status" role="status"></div>
+      <div id="media-permission-status" role="status"></div><div id="microphone-status" role="status"></div><div id="quality-status" role="status"></div>
       <audio id="remote-system-audio" hidden></audio><audio id="remote-microphone-audio" hidden></audio></section>
     <section class="composer paper">
       <h2>班级通知</h2>
@@ -115,7 +117,7 @@ export function showViewer(root,brand,user,c,classes){
         <input id="image-file" type="file" accept="image/png,image/jpeg" hidden>
         <button type="button" id="choose-image" aria-describedby="image-file-status">${navIcon('image')}<span>选择截图</span></button>
         <p id="image-file-status" role="status">PNG 或 JPG</p>
-        <img id="image-preview" alt="待发送截图预览" hidden>
+        <div id="image-selection" hidden><img id="image-preview" alt="待发送截图预览"><button type="button" id="cancel-image" class="secondary small">取消选择</button></div>
         <button type="button" id="send-image" aria-label="发送截图" disabled>发送截图给${name}</button></div>
       <section id="results-pane" hidden><h3>本次发送</h3><div id="message-results" role="status"></div></section>
     </section></div>

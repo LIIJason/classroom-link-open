@@ -218,7 +218,7 @@ function connectDevice() {
           entry.needsAck = false;
           writeJSON(journalPath(), inbox);
         }
-      } else if (['watch-start', 'watch-end', 'watch-probe', 'watch-extra', 'signal', 'quality'].includes(message.type)) {
+      } else if (['watch-start', 'watch-end', 'watch-probe', 'watch-extra', 'watch-microphone', 'signal', 'quality'].includes(message.type)) {
         if (controlReady) sendToWindow(control, 'signal', message);
       }
     } catch { emitState('收到无效消息，请联系学校管理员'); }
@@ -406,7 +406,7 @@ async function start() {
     }
   });
   ipcMain.on('student-signal', (event, message) => {
-    if (event.sender !== control.webContents || !message || !['signal', 'watch-probe', 'watch-extra', 'media-devices', 'quality-result', 'watch-error', 'watch-end'].includes(message.type)) return;
+    if (event.sender !== control.webContents || !message || !['signal', 'watch-probe', 'watch-extra', 'watch-microphone', 'media-devices', 'quality-result', 'watch-error', 'watch-end'].includes(message.type)) return;
     send(message);
   });
   ipcMain.on('voice-complete', (event, id, successful) => { if (event.sender === control.webContents) finishVoice(id, successful === true); });

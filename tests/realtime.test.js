@@ -73,6 +73,39 @@ test('双画面仅给直连会话开第二路，过滤中继候选且退回中�
   assert.deepEqual(await endpoint.next('signal'),{type:'signal',watchId,candidate:{candidate:relay}});
 });
 
+test('麦克风来源仅在已授权观看会话内切换，学生端关闭共享时拒绝切换', async t=>{
+  const {school,client,origin}=await setup(t);
+  const admin=await school('microphone-school');
+  const schoolId=(await admin('/me')).body.user.schoolId;
+  const classroomId=(await admin('/classrooms',{name:'麦克风测试班'})).body.id;
+  const device=(await client()('/devices/apply',{schoolId,classroomId,name:'测试设备'})).body;
+  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+  const endpoint=await connect(t,origin,{Authorization:`Bearer ${device.token}`});
+  const headers={Cookie:admin.cookie,Origin:origin};
+  const viewer=await connect(t,origin,headers), other=await connect(t,origin,headers);
+  const send=(to,message)=>to.socket.send(JSON.stringify(message));
+  send(viewer,{type:'watch',classroomId,media:{source:'screen',systemAudio:false,microphone:true,microphoneId:'mic-a'}});
+  const {watchId}=await viewer.next('watch-start');
+  assert.equal((await endpoint.next('watch-start')).media.microphoneId,'mic-a');
+  const inventory={type:'media-devices',watchId,cameras:[],cameraAllowed:false,microphoneAllowed:true,microphones:[{id:'mic-a',label:'麦克风 A'},{id:'mic-b',label:'麦克风 B'}]};
+  send(endpoint,inventory);
+  assert.deepEqual((await viewer.next('media-devices')).microphones,inventory.microphones);
+  const switchTo=microphoneId=>({type:'watch-microphone',watchId,requestId:randomUUID(),microphoneId});
+  send(viewer,switchTo('unknown'));
+  assert.equal((await viewer.next('microphone-result')).ok,false);
+  send(other,switchTo('mic-b'));
+  assert.match((await other.next('error')).message,/无权访问/);
+  const request=switchTo('mic-b');
+  send(viewer,request);
+  assert.deepEqual(await endpoint.next('watch-microphone'),request);
+  send(endpoint,{type:'watch-microphone',watchId,requestId:request.requestId,ok:true});
+  assert.deepEqual(await viewer.next('microphone-result'),{type:'microphone-result',watchId,requestId:request.requestId,ok:true});
+  send(endpoint,{...inventory,microphoneAllowed:false});
+  assert.equal((await viewer.next('media-devices')).microphones,undefined);
+  send(viewer,switchTo('mic-a'));
+  assert.equal((await viewer.next('microphone-result')).ok,false);
+});
+
 test('服务器保护降低现有画质、限制新观看，通知仍可投递；恢复保留老师选择', async t => {
   let reading = { cpu: .1, memoryAvailable: 600 * 1024 ** 2, outboundMbps: 20, lagMs: 0 };
   const { school, client, platform, origin } = await setup(t, { loadGuard: { sample: async () => reading, intervalMs: 10 } });

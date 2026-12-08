@@ -15,7 +15,7 @@ async function until(check) {
   throw new Error('等待学生端状态超时');
 }
 
-test('单画面中继回切直连后启用双画面，保持截图与发送功能', {skip:process.platform !== 'win32', timeout:90_000}, async t => {
+test('双画面开关仅作用于直连并记住选择，截图可取消后重新发送', {skip:process.platform !== 'win32', timeout:90_000}, async t => {
   const turnUrl=process.env.CLASSROOM_TEST_TURN_URL;
   const {school,origin}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
   const admin=await school('classroom-image-admin','课堂截图测试学校');
@@ -27,6 +27,7 @@ test('单画面中继回切直连后启用双画面，保持截图与发送功�
     env,
   });
   t.after(()=>student.close());
+  t.diagnostic(`学生端 PID ${await student.evaluate(()=>process.pid)}，回环服务 ${origin}`);
   await student.firstWindow();
   const control=await until(()=>student.windows().find(page=>page.url().endsWith('/student/index.html')));
   await control.evaluate(()=>{
@@ -94,6 +95,7 @@ test('单画面中继回切直连后启用双画面，保持截图与发送功�
     return page;
   }
   const desktop=await classroomPage(undefined,true);
+  const dual=desktop.getByLabel('直连时显示双画面');
   const save=desktop.locator('.stream-state').getByRole('button',{name:'保存观看截图'});
   assert.equal(await desktop.locator('.video-surface #capture-frame').count(),0);
   async function download() {
@@ -108,10 +110,16 @@ test('单画面中继回切直连后启用双画面，保持截图与发送功�
   }
   await desktop.waitForFunction(()=>document.querySelector('#screen-video').videoWidth===300);
   await desktop.locator('#route[data-route="relay"]').waitFor();
+  assert.equal(await dual.isChecked(),false);
   assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
   assert.deepEqual(await download(),[300,160]);
   await desktop.evaluate(()=>window.dispatchEvent(new Event('online')));
   await desktop.locator('#route[data-route="direct"]').waitFor();
+  // Stay direct long enough to reach the second-stream startup gate.
+  await desktop.waitForTimeout(2500);
+  assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
+  assert.equal(await control.evaluate(()=>!!window.cameraRequested),false);
+  await dual.check();
   await until(()=>control.evaluate(()=>window.cameraRequested));
   assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
   await control.evaluate(()=>window.releaseCamera());
@@ -122,6 +130,9 @@ test('单画面中继回切直连后启用双画面，保持截图与发送功�
   await desktop.getByRole('button',{name:'将教室屏幕切换为主画面'}).click();
   assert.deepEqual(await download(),[300,160]);
   await desktop.getByRole('button',{name:'将摄像头切换为主画面'}).click();
+  await dual.uncheck();
+  assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
+  assert.deepEqual(await download(),[300,160]);
   if (turnUrl) {
     const began=Date.now();
     await desktop.evaluate(()=>{
@@ -141,7 +152,17 @@ test('单画面中继回切直连后启用双画面，保持截图与发送功�
     assert.equal(await desktop.evaluate(()=>document.querySelector('#screen-video').srcObject===window.previousPrimary),true);
   }
   await desktop.locator('#swap-video').waitFor({state:'hidden'});
+  await dual.check();
   assert.deepEqual(await download(),[300,160]);
+  if (!turnUrl) {
+    await control.evaluate(()=>{window.cameraRequested=false;});
+    await desktop.evaluate(()=>{window.forceRelayPeer=null;});
+    await desktop.locator('#route[data-route="direct"]').waitFor();
+    await until(()=>control.evaluate(()=>window.cameraRequested));
+    assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
+    await control.evaluate(()=>window.releaseCamera());
+    await desktop.locator('.video-surface[data-dual][data-extra-main]').waitFor();
+  }
 
   async function makeImage(page,type,width) {
     const bytes = await page.evaluate(async ({type,width}) => {
@@ -202,7 +223,15 @@ test('单画面中继回切直连后启用双画面，保持截图与发送功�
     return canvas.toDataURL('image/png').split(',')[1];
   }),'base64');
   assert.ok(largePng.length>5*1024*1024);
-  await chooseImage(desktop,{name:'large.png',mimeType:'image/png',buffer:largePng});
+  const imageFile={name:'large.png',mimeType:'image/png',buffer:largePng};
+  await chooseImage(desktop,imageFile);
+  await desktop.getByRole('button',{name:'取消选择',exact:true}).click();
+  assert.equal(await desktop.getByAltText('待发送截图预览').isHidden(),true);
+  assert.equal(await desktop.getByRole('button',{name:'取消选择',exact:true}).isHidden(),true);
+  assert.equal(await desktop.getByRole('button',{name:'发送截图',exact:true}).isDisabled(),true);
+  assert.equal(await desktop.locator('#image-file').inputValue(),'');
+  // Pick the same file again to test that cancellation resets both the input and preview.
+  await chooseImage(desktop,imageFile);
   assert.equal(await desktop.locator('#image-file-status').textContent(),'large.png');
   const upload=desktop.waitForRequest(request=>request.method()==='POST' && request.url().endsWith('/messages/image'));
   const display=await showOnStudent(desktop,1850);
@@ -226,11 +255,19 @@ test('单画面中继回切直连后启用双画面，保持截图与发送功�
   await display.getByRole('button',{name:'缩小',exact:true}).click();
   assert.ok((await image.boundingBox()).width<fitWidth);
   await closeStudentImage(display);
+  await desktop.reload();
+  await dual.waitFor();
+  assert.equal(await dual.isChecked(),true);
+  await dual.uncheck();
+  await desktop.reload();
+  await dual.waitFor();
+  assert.equal(await dual.isChecked(),false);
   await desktop.close();
 
   await control.evaluate(()=>{window.cameraMissing=true;window.cameraRequested=false;});
   const mobile=await classroomPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await mobile.locator('#route[data-route="direct"]').waitFor();
+  await mobile.getByLabel('直连时显示双画面').check();
   assert.equal(await mobile.locator('.video-surface[data-dual]').count(),0);
   await mobile.getByRole('button',{name:'截图',exact:true}).click();
   const jpeg=await makeImage(mobile,'image/jpeg',168);
