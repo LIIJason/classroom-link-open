@@ -95,7 +95,7 @@ export function showViewer(root,brand,user,c,classes){
         <video id="extra-video" autoplay playsinline muted aria-hidden="true"></video>
         <canvas id="reconnecting-frame" aria-hidden="true" hidden></canvas>
         <span id="main-video-label" hidden></span>
-        <button type="button" id="swap-video" hidden><span></span><span aria-hidden="true">⇄</span></button>
+        <button type="button" id="swap-video" title="轻点交换画面，拖动可移动小窗" hidden><span></span><span aria-hidden="true">⇄</span></button>
         <button type="button" id="fullscreen" aria-label="全屏">⛶</button>
       </div>
       <div class="stream-state"><span id="watch-status" role="status"></span><button id="retry-watch" hidden>重新连接</button><span id="video-statistics"></span><button type="button" id="capture-frame" disabled>${navIcon('image')}保存观看截图</button></div>

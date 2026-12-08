@@ -1,0 +1,57 @@
+export function bindSmallVideoDrag(surface, button, swap) {
+  let drag;
+  let suppressClick = false;
+
+  function reset() {
+    const pointerId = drag?.id;
+    drag = undefined;
+    surface.removeAttribute('data-small-dragging');
+    surface.style.removeProperty('--drag-left');
+    surface.style.removeProperty('--drag-top');
+    if (pointerId !== undefined && button.hasPointerCapture(pointerId)) button.releasePointerCapture(pointerId);
+  }
+
+  button.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0 || button.hidden) return;
+    const rect = button.getBoundingClientRect();
+    suppressClick = false;
+    drag = {
+      id:event.pointerId, x:event.clientX, y:event.clientY,
+      offsetX:event.clientX-rect.left, offsetY:event.clientY-rect.top,
+    };
+    button.setPointerCapture(event.pointerId);
+  };
+  button.onpointermove = event => {
+    if (drag?.id !== event.pointerId ||
+        (!drag.moved && Math.hypot(event.clientX-drag.x, event.clientY-drag.y) < 6)) return;
+    const area = surface.getBoundingClientRect();
+    const width = Math.max(0, area.width-button.offsetWidth);
+    const height = Math.max(0, area.height-button.offsetHeight);
+    const left = Math.max(0, Math.min(width, event.clientX-area.left-drag.offsetX));
+    const top = Math.max(0, Math.min(height, event.clientY-area.top-drag.offsetY));
+    drag.moved = true;
+    drag.left = left < width/2;
+    drag.top = top < height/2;
+    surface.style.setProperty('--drag-left', left+'px');
+    surface.style.setProperty('--drag-top', top+'px');
+    surface.setAttribute('data-small-dragging', '');
+  };
+  button.onpointerup = event => {
+    if (drag?.id !== event.pointerId) return;
+    if (drag.moved) {
+      // After pointer capture, a drag can still produce a click on the button.
+      suppressClick = true;
+      surface.toggleAttribute('data-small-left', drag.left);
+      surface.toggleAttribute('data-small-top', drag.top);
+    }
+    reset();
+  };
+  button.onpointercancel = button.onlostpointercapture = event => {
+    if (drag?.id === event.pointerId) reset();
+  };
+  button.onclick = event => {
+    if (button.hidden || (suppressClick && (event.detail || event.pointerType))) return;
+    swap();
+  };
+  return reset;
+}

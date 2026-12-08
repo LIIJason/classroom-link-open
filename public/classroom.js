@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { qualityModes, qualityNames } from './quality.js';
 import { createDirectProbe } from './direct-probe.js';
 import { createDirectExtra } from './direct-extra.js';
+import { bindSmallVideoDrag } from './small-video.js';
 import {downloadVideoFrame, mountImageMessage} from './classroom-images.js';
 
 export function mountClassroom(classroom, notify) {
@@ -46,6 +47,7 @@ export function mountClassroom(classroom, notify) {
   function mainVideo() { return surface.hasAttribute('data-extra-main') ? extraVideo : video; }
   function applyLayout() {
     const main = mainSource();
+    if (!dual) resetSmallVideoDrag();
     surface.toggleAttribute('data-dual', dual);
     surface.toggleAttribute('data-extra-main', dual && main !== activeSource);
     swapVideo.hidden = mainVideoLabel.hidden = !dual;
@@ -69,7 +71,7 @@ export function mountClassroom(classroom, notify) {
       applyLayout();
     },
   });
-  swapVideo.onclick = () => moveMain(otherSource(mainSource()));
+  const resetSmallVideoDrag = bindSmallVideoDrag(surface, swapVideo, () => moveMain(otherSource(mainSource())));
   const retry=$('#retry-watch'),resume=$('#resume-audio');
   function publishRoute(route){
     if(disposed||!watchId)return;

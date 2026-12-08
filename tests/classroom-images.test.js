@@ -15,7 +15,7 @@ async function until(check) {
   throw new Error('等待学生端状态超时');
 }
 
-test('双画面开关仅作用于直连并记住选择，截图可取消后重新发送', {skip:process.platform !== 'win32', timeout:90_000}, async t => {
+test('直连双画面可用鼠标和触控拖动小窗，截图可取消后重新发送', {skip:process.platform !== 'win32', timeout:90_000}, async t => {
   const turnUrl=process.env.CLASSROOM_TEST_TURN_URL;
   const {school,origin}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
   const admin=await school('classroom-image-admin','课堂截图测试学校');
@@ -127,6 +127,36 @@ test('双画面开关仅作用于直连并记住选择，截图可取消后重�
   assert.equal(await desktop.locator('#main-video-label').textContent(),'摄像头');
   assert.deepEqual(await desktop.evaluate(()=>window.testWatchPeers[2].getConfiguration().iceServers),[]);
   assert.deepEqual(await download(),[256,144]);
+  const surface=desktop.locator('.video-surface');
+  const smallWindow=desktop.locator('#swap-video');
+  const pictureIds=()=>desktop.evaluate(()=>['screen-video','extra-video'].map(id=>document.getElementById(id).srcObject.id));
+  const beforeDrag=await pictureIds();
+  const area=await surface.boundingBox();
+  const start=await smallWindow.boundingBox();
+  await desktop.mouse.move(start.x+start.width/2,start.y+start.height/2);
+  await desktop.mouse.down();
+  await desktop.mouse.move(area.x+20,area.y+20,{steps:8});
+  await desktop.locator('.video-surface[data-small-dragging]').waitFor();
+  const moving=await smallWindow.boundingBox();
+  assert.ok(moving.x>=area.x && moving.y>=area.y);
+  assert.ok(moving.x+moving.width<=area.x+area.width+1 && moving.y+moving.height<=area.y+area.height+1);
+  await desktop.mouse.up();
+  await desktop.locator('.video-surface[data-small-left][data-small-top][data-extra-main]').waitFor();
+  const corner=await smallWindow.boundingBox();
+  assert.ok(Math.abs(corner.x-area.x-10)<2 && Math.abs(corner.y-area.y-10)<2);
+
+  const cdp=await desktop.context().newCDPSession(desktop);
+  try {
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:corner.x+20,y:corner.y+20}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:area.x+area.width-20,y:area.y+area.height-20}]});
+    await desktop.locator('.video-surface[data-small-dragging]').waitFor();
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  } finally {
+    await cdp.detach();
+  }
+  await desktop.locator('.video-surface[data-extra-main]:not([data-small-left]):not([data-small-top])').waitFor();
+  assert.equal(await desktop.locator('#main-video-label').textContent(),'摄像头');
+  assert.deepEqual(await pictureIds(),beforeDrag);
   await desktop.getByRole('button',{name:'将教室屏幕切换为主画面'}).click();
   assert.deepEqual(await download(),[300,160]);
   await desktop.getByRole('button',{name:'将摄像头切换为主画面'}).click();
