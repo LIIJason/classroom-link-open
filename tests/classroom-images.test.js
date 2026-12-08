@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import {_electron, chromium} from 'playwright';
+import {_electron, chromium, devices} from 'playwright';
 import {setup} from './helpers.js';
 
 async function until(check) {
@@ -94,7 +94,11 @@ test('直连双画面可用鼠标和触控拖动小窗，截图可取消后重�
     await page.goto(origin+'/#classroom/'+classroom.id);
     return page;
   }
-  const desktop=await classroomPage(undefined,true);
+  const {defaultBrowserType, ...phone}=devices['Pixel 7'];
+  const desktop=await classroomPage(phone,true);
+  const phoneMode=await desktop.evaluate(()=>({touch:navigator.maxTouchPoints,width:innerWidth,agent:navigator.userAgent}));
+  assert.ok(phoneMode.touch>0 && phoneMode.width<500 && /Android.*Mobile/.test(phoneMode.agent));
+  t.diagnostic('Pixel 7 手机模拟，视口宽度 '+phoneMode.width+' CSS 像素');
   const dual=desktop.getByLabel('直连时显示双画面');
   const save=desktop.locator('.stream-state').getByRole('button',{name:'保存观看截图'});
   assert.equal(await desktop.locator('.video-surface #capture-frame').count(),0);
@@ -157,9 +161,9 @@ test('直连双画面可用鼠标和触控拖动小窗，截图可取消后重�
   await desktop.locator('.video-surface[data-extra-main]:not([data-small-left]):not([data-small-top])').waitFor();
   assert.equal(await desktop.locator('#main-video-label').textContent(),'摄像头');
   assert.deepEqual(await pictureIds(),beforeDrag);
-  await desktop.getByRole('button',{name:'将教室屏幕切换为主画面'}).click();
+  await desktop.getByRole('button',{name:'将教室屏幕切换为主画面'}).tap();
   assert.deepEqual(await download(),[300,160]);
-  await desktop.getByRole('button',{name:'将摄像头切换为主画面'}).click();
+  await desktop.getByRole('button',{name:'将摄像头切换为主画面'}).tap();
   await dual.uncheck();
   assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
   assert.deepEqual(await download(),[300,160]);

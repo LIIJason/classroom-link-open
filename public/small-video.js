@@ -38,13 +38,17 @@ export function bindSmallVideoDrag(surface, button, swap) {
   };
   button.onpointerup = event => {
     if (drag?.id !== event.pointerId) return;
+    const touch = event.pointerType === 'touch';
+    const tap = touch && !drag.moved && Math.hypot(event.clientX-drag.x, event.clientY-drag.y) < 6;
+    // Mobile browsers may omit the synthesized click just after a drag.
+    // Handle touch taps here and suppress any click the browser also emits.
+    suppressClick = touch || drag.moved;
     if (drag.moved) {
-      // After pointer capture, a drag can still produce a click on the button.
-      suppressClick = true;
       surface.toggleAttribute('data-small-left', drag.left);
       surface.toggleAttribute('data-small-top', drag.top);
     }
     reset();
+    if (tap && !button.hidden) swap();
   };
   button.onpointercancel = button.onlostpointercapture = event => {
     if (drag?.id === event.pointerId) reset();
