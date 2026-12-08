@@ -129,9 +129,13 @@ test('独立音轨、麦克风切换保持画面、摄像头切换与管理员�
   await page.getByRole('button',{name:'摄像头',exact:true}).click();
   await page.getByLabel('接收系统声音').check();
   const microphoneSource=page.getByLabel('教室麦克风来源',{exact:true});
-  await microphoneSource.selectOption('test-mic-a');
-  await page.getByLabel('接收教室麦克风', { exact: true }).check();
+  const listenToMicrophone=page.getByLabel('接收教室麦克风',{exact:true});
+  await microphoneSource.waitFor({state:'hidden'});
+  await listenToMicrophone.check();
   await page.waitForFunction(() => document.querySelector('#screen-video')?.videoWidth > 0 && document.querySelector('#remote-microphone-audio')?.srcObject?.getAudioTracks().length === 1);
+  await microphoneSource.waitFor({state:'visible'});
+  await microphoneSource.selectOption('test-mic-a');
+  await page.getByText('已切换麦克风。',{exact:true}).waitFor();
   assert.equal(await page.locator('#remote-system-audio').evaluate((audio) => audio.srcObject.getAudioTracks().length), 1);
   await waitForSharingTooltip('共享中：系统声音、麦克风、摄像头 · 1 人');
   const beforeSwitch=await page.evaluate(()=>({
@@ -182,6 +186,11 @@ test('独立音轨、麦克风切换保持画面、摄像头切换与管理员�
   assert.deepEqual(await page.evaluate(() => ({ video: document.querySelector('#screen-video').srcObject.id, microphone: document.querySelector('#remote-microphone-audio').srcObject.id })), tracksBeforeQuality);
   await page.getByText(/实际画面：\d+×\d+ · \d+ 帧\/秒/).waitFor();
   assert.deepEqual(await control.evaluate(() => window.testCameraSelections), ['test-camera-b']);
+  await listenToMicrophone.uncheck();
+  await microphoneSource.waitFor({state:'hidden'});
+  await listenToMicrophone.check();
+  await microphoneSource.waitFor({state:'visible'});
+  assert.equal(await microphoneSource.inputValue(),'test-mic-b');
   await page.close();
   await waitForSharingTooltip('共享中：麦克风、摄像头 · 1 人');
   assert.equal(await secondViewer.locator('#screen-video').evaluate((video) => video.videoWidth > 0), true);

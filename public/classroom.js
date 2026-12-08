@@ -308,7 +308,7 @@ export function mountClassroom(classroom, notify) {
             microphoneSource.add(new Option('所选麦克风暂不可用', currentSource));
           }
           microphoneSource.value = currentSource;
-          microphoneSource.hidden = !message.microphoneAllowed || !Array.isArray(message.microphones);
+          microphoneSource.hidden = !microphoneSelect.checked || !message.microphoneAllowed || !Array.isArray(message.microphones);
           microphoneSource.disabled = microphoneSource.hidden || !!pendingMicrophone;
           $('#media-permission-status').textContent=[!message.cameraAllowed&&'摄像头未授权',!message.microphoneAllowed&&'麦克风未授权'].filter(Boolean).join(' · ');
         } else if (message.type === 'microphone-result' && message.watchId === watchId && pendingMicrophone?.requestId === message.requestId) {
@@ -341,7 +341,11 @@ export function mountClassroom(classroom, notify) {
   function changeMedia(){
     clearTimeout(changeTimer);
     if(!systemSelect.checked)audioPlayers.system.muted=true;
-    if(!microphoneSelect.checked)audioPlayers.microphone.muted=true;
+    if(!microphoneSelect.checked){
+      audioPlayers.microphone.muted=true;
+      microphoneSource.hidden = microphoneSource.disabled = true;
+      microphoneStatus.textContent = '';
+    }
     changeTimer=setTimeout(()=>{
       changeTimer=null;
       restoreOnFailure=!!lastGood;
@@ -375,7 +379,7 @@ export function mountClassroom(classroom, notify) {
     pendingMicrophone = undefined;
     microphoneSource.value = microphoneId;
     microphoneSource.disabled = microphoneSource.hidden;
-    microphoneStatus.textContent = ok ? '已切换麦克风。' : '麦克风切换失败，请检查设备后重试。';
+    if (microphoneSelect.checked) microphoneStatus.textContent = ok ? '已切换麦克风。' : '麦克风切换失败，请检查设备后重试。';
   }
   microphoneSource.onchange = () => {
     const requested = microphoneSource.value;
