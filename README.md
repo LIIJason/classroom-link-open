@@ -6,6 +6,8 @@
 
 [Code signing policy](CODE-SIGNING-POLICY.md) · [隐私说明](PRIVACY.md)
 
+安全漏洞请通过私密渠道报告。[安全政策与联系方式](SECURITY.md)
+
 ## 使用过程
 
 下面的截图来自实际界面，使用示例学校、班级和合成画面。
