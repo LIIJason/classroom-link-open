@@ -6,6 +6,34 @@
 
 [Code signing policy](CODE-SIGNING-POLICY.md) · [隐私说明](PRIVACY.md)
 
+## 使用过程
+
+下面的截图来自实际界面，使用示例学校、班级和合成画面。
+
+### 1. 在教室一体机提交接入申请
+
+安装 [Windows 学生端](https://github.com/LIIJason/classroom-link-open/releases/latest) 后，填写学校提供的平台地址，再搜索学校、选择班级并提交申请。
+
+<img src="public/guide-assets/readme-student-apply.png" alt="学生端接入页面，已选好示例学校、班级和设备名称" width="550">
+
+### 2. 由学校管理员批准绑定
+
+学校管理员打开「学生端接入」，核对班级和设备名称，点击「批准绑定」。设备上线后，获班级授权的老师就能打开该班级。
+
+<img src="public/guide-assets/readme-device-approval.png" alt="学校管理员在学生端接入页面核对设备并批准绑定" width="850">
+
+### 3. 在老师观看页查看画面和发送通知
+
+右侧「班级通知」可发送弹幕、语音和截图。下方可保存观看截图。「直连时显示双画面」默认关闭，开启并出画后可以拖动屏幕小窗。学校允许共享麦克风时，开启收听后可选择麦克风来源。
+
+<img src="public/guide-assets/readme-teacher-watch.png" alt="老师观看页显示摄像头主画面、屏幕小窗、麦克风来源和弹幕编辑框" width="1000">
+
+### 4. 预览并发送截图
+
+切到「截图」并选择 PNG 或 JPG。预览后可点「取消选择」重新选图，或点「发送截图」让画面在指定班级的学生端显示。
+
+<img src="public/guide-assets/readme-screenshot-preview.png" alt="选择课前准备截图后显示预览、取消选择和发送按钮" width="340">
+
 ## 本地运行
 
 使用 Node.js 24，首次安装依赖后下载 Electron 运行时。
