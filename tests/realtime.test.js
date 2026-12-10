@@ -287,8 +287,8 @@ test('发送截图受班级授权、文件限制和学生端版本保护，只�
   await admin('/devices/approval',{deviceIds:[device.id],replace:false});
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64');
   const key=randomUUID();
-  const post=(account=admin,bytes=png,type='image/png')=>fetch(origin+`/api/classrooms/${classroom.id}/messages/image`,{
-    method:'POST', headers:{Cookie:account.cookie,'Content-Type':type,'X-Classroom-Request':'1','X-Message-Id':key}, body:bytes,
+  const post=(account=admin,bytes=png,type='image/png',headers={})=>fetch(origin+`/api/classrooms/${classroom.id}/messages/image`,{
+    method:'POST', headers:{Cookie:account.cookie,'Content-Type':type,'X-Classroom-Request':'1','X-Message-Id':key,...headers}, body:bytes,
   });
   assert.equal((await post(outsider)).status,404);
   assert.equal((await post()).status,409);
@@ -307,12 +307,18 @@ test('发送截图受班级授权、文件限制和学生端版本保护，只�
   oversized.writeUInt32BE(100_000,20);
   assert.equal((await post(admin,oversized)).status,400);
   assert.equal((await post(admin,Buffer.alloc(5*1024*1024+1))).status,413);
+  assert.equal((await post(admin,png,'image/png',{'X-Image-Display-Seconds':'3601'})).status,400);
+  const timedHeaders={'X-Image-Display-Seconds':'10','X-Message-Id':randomUUID()};
+  const timedLegacy=await post(admin,png,'image/png',timedHeaders);
+  assert.equal(timedLegacy.status,409);
+  assert.match((await timedLegacy.json()).message,/还不支持定时关闭/);
 
   const sent=await post();
   assert.equal(sent.status,202);
   const {message}=await sent.json();
   const delivered=await student.next('image-notification');
   assert.equal(delivered.id,message.id);
+  assert.equal(delivered.displaySeconds,undefined);
   assert.deepEqual(Buffer.from(delivered.imageBase64,'base64'),png);
   const database=new DatabaseSync(databasePath,{readOnly:true});
   try {
@@ -324,6 +330,14 @@ test('发送截图受班级授权、文件限制和学生端版本保护，只�
   assert.equal((await admin(`/messages/${message.id}`)).body.message.status,'played');
   assert.equal((await outsider(`/messages/${message.id}`)).status,404);
   assert.equal((await (await post()).json()).message.id,message.id);
+  student.socket.send(JSON.stringify({type:'image-notifications-ready',imageDuration:true}));
+  student.socket.send(JSON.stringify({type:'invalid'}));
+  await student.next('error');
+  const timed=await post(admin,png,'image/png',timedHeaders);
+  assert.equal(timed.status,202);
+  const timedDelivery=await student.next('image-notification');
+  assert.equal(timedDelivery.id,(await timed.json()).message.id);
+  assert.equal(timedDelivery.displaySeconds,10);
 });
 
 test('观看信令仅转发到获授权班级设备，设备替换终止原有观看', async (t) => {

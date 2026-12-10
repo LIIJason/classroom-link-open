@@ -4,7 +4,7 @@ const path = require('node:path');
 const MAX_BASE64_LENGTH = Math.ceil(5 * 1024 * 1024 / 3) * 4;
 
 function createImageWindow() {
-  let window, loaded, pending;
+  let window, loaded, pending, closeTimer;
 
   function finish(success) {
     if (!pending) return;
@@ -12,6 +12,11 @@ function createImageWindow() {
     pending = undefined;
     clearTimeout(request.timer);
     request.report(success);
+  }
+
+  function close() {
+    finish(false);
+    if (window && !window.isDestroyed()) window.destroy();
   }
 
   function getWindow() {
@@ -25,6 +30,8 @@ function createImageWindow() {
     current.webContents.on('render-process-gone', () => { if (!current.isDestroyed()) current.destroy(); });
     current.on('closed', () => {
       if (window !== current) return;
+      clearTimeout(closeTimer);
+      closeTimer = undefined;
       window = loaded = undefined;
       finish(false);
     });
@@ -42,6 +49,12 @@ function createImageWindow() {
     if (result.action === 'displayed') {
       if (window.isMinimized()) window.restore();
       window.showInactive();
+      clearTimeout(closeTimer);
+      closeTimer = pending.displaySeconds ? setTimeout(() => {
+        closeTimer = undefined;
+        if (pending) window.hide();
+        else close();
+      }, pending.displaySeconds * 1000) : undefined;
       finish(true);
     } else if (result.action === 'failed') {
       finish(false);
@@ -50,14 +63,15 @@ function createImageWindow() {
   });
 
   return {
-    async display({id, mime, imageBase64}, report) {
+    async display({id, mime, imageBase64, displaySeconds}, report) {
       if (!/^[a-f0-9-]{36}$/.test(id) || !['image/png','image/jpeg'].includes(mime) ||
-          typeof imageBase64 !== 'string' || !imageBase64.length || imageBase64.length > MAX_BASE64_LENGTH) {
+          typeof imageBase64 !== 'string' || !imageBase64.length || imageBase64.length > MAX_BASE64_LENGTH ||
+          (displaySeconds !== undefined && (!Number.isInteger(displaySeconds) || displaySeconds < 1 || displaySeconds > 3600))) {
         report(false);
         return;
       }
       finish(false);
-      const request = pending = {id, report, timer:setTimeout(() => {
+      const request = pending = {id, report, displaySeconds, timer:setTimeout(() => {
         finish(false);
         if (window && !window.isDestroyed()) window.destroy();
       }, 8000)};
@@ -72,10 +86,8 @@ function createImageWindow() {
         }
       }
     },
-    close() {
-      finish(false);
-      if (window && !window.isDestroyed()) window.destroy();
-    },
+    close,
+    connectionLost() { if (!closeTimer) close(); },
     busy() { return !!pending || !!(window && !window.isDestroyed() && window.isVisible()); },
   };
 }

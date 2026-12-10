@@ -117,7 +117,24 @@ export function showViewer(root,brand,user,c,classes){
         <input id="image-file" type="file" accept="image/png,image/jpeg" hidden>
         <button type="button" id="choose-image" aria-describedby="image-file-status">${navIcon('image')}<span>选择截图</span></button>
         <p id="image-file-status" role="status">PNG 或 JPG</p>
-        <div id="image-selection" hidden><img id="image-preview" alt="待发送截图预览"><button type="button" id="cancel-image" class="secondary small">取消选择</button></div>
+        <div id="image-selection" hidden>
+          <img id="image-preview" alt="待发送截图预览">
+          <button type="button" id="cancel-image" class="secondary small">取消选择</button>
+          <div class="image-duration">
+            <label for="image-duration">显示时长</label>
+            <select id="image-duration">
+              <option value="">手动关闭</option>
+              <option value="10">10 秒</option>
+              <option value="30">30 秒</option>
+              <option value="60">1 分钟</option>
+              <option value="300">5 分钟</option>
+              <option value="custom">自定义</option>
+            </select>
+            <label id="image-duration-custom" hidden>自定义时长（秒）
+              <input id="image-duration-seconds" type="number" min="1" max="3600" step="1" inputmode="numeric" placeholder="1–3600">
+            </label>
+          </div>
+        </div>
         <button type="button" id="send-image" aria-label="发送截图" disabled>发送截图给${name}</button></div>
       <section id="results-pane" hidden><h3>本次发送</h3><div id="message-results" role="status"></div></section>
     </section></div>

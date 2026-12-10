@@ -193,7 +193,7 @@ function connectDevice() {
   socket.on('close', () => {
     if (connection !== socket) return;
     connection = null;
-    screenshots?.close();
+    screenshots?.connectionLost();
     if (quitting) return;
     if (controlReady) sendToWindow(control, 'connection-lost');
     updateSharing({count:0});
@@ -206,7 +206,7 @@ function connectDevice() {
       if (message.type === 'notification') {
         notificationChain = notificationChain.then(() => notification(message)).catch(() => send({ type: 'ack', messageId: message.id, status: 'failed' }));
       } else if (message.type === 'ready') {
-        if (message.imageNotifications) send({type:'image-notifications-ready'});
+        if (message.imageNotifications) send({type:'image-notifications-ready', imageDuration:true});
         for (const entry of inbox.entries.filter((item) => item.needsAck).slice(-200)) receipt(entry);
       } else if (message.type === 'image-notification') {
         screenshots.display(message, successful => {

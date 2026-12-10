@@ -179,6 +179,8 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
 #image-file-status{margin:7px 0 10px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 #image-selection{margin-bottom:12px}
 #image-preview{display:block;width:100%;max-height:14rem;margin:0 0 7px;border:1px solid #dce7e1;border-radius:10px;background:#f4f7f6;object-fit:contain}
+.image-duration{display:grid;gap:6px;margin-top:10px}
+.image-duration input,.image-duration select{width:100%}
 #send-image{width:100%;overflow-wrap:anywhere}
 .message-result{flex-wrap:wrap;gap:5px;overflow-wrap:anywhere}
 .message-result b{width:100%;font-weight:450;font-size:15px}

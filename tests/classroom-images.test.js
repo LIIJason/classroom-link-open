@@ -15,9 +15,9 @@ async function until(check) {
   throw new Error('等待学生端状态超时');
 }
 
-test('直连双画面可用鼠标和触控拖动小窗，截图可取消后重新发送', {skip:process.platform !== 'win32', timeout:90_000}, async t => {
+test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭', {skip:process.platform !== 'win32', timeout:90_000}, async t => {
   const turnUrl=process.env.CLASSROOM_TEST_TURN_URL;
-  const {school,origin}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
+  const {application,school,origin}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
   const admin=await school('classroom-image-admin','课堂截图测试学校');
   const classroom=(await admin('/classrooms',{name:'课堂截图测试班'})).body;
   const env={...process.env,CLASSROOM_SERVER:origin};
@@ -216,7 +216,7 @@ test('直连双画面可用鼠标和触控拖动小窗，截图可取消后重�
     const display=await opening;
     await display.waitForURL('**/student/image.html');
     await display.waitForFunction(expected=>document.querySelector('main img')?.naturalWidth===expected,width);
-    await page.getByText('已显示',{exact:true}).waitFor();
+    await page.locator('.message-result').first().getByText('已显示',{exact:true}).waitFor();
     return display;
   }
 
@@ -267,10 +267,12 @@ test('直连双画面可用鼠标和触控拖动小窗，截图可取消后重�
   // Pick the same file again to test that cancellation resets both the input and preview.
   await chooseImage(desktop,imageFile);
   assert.equal(await desktop.locator('#image-file-status').textContent(),'large.png');
+  assert.equal(await desktop.getByLabel('显示时长',{exact:true}).inputValue(),'');
   const upload=desktop.waitForRequest(request=>request.method()==='POST' && request.url().endsWith('/messages/image'));
   const display=await showOnStudent(desktop,1850);
   const request=await upload;
   assert.equal(request.headers()['content-type'],'image/jpeg');
+  assert.equal(request.headers()['x-image-display-seconds'],undefined);
   assert.equal(await display.getByRole('button',{name:'关闭截图'}).count(),0);
   const image=display.locator('main img');
   const fitWidth=(await image.boundingBox()).width;
@@ -286,6 +288,26 @@ test('直连双画面可用鼠标和触控拖动小窗，截图可取消后重�
   assert.ok((await image.boundingBox()).width>fitWidth);
   await display.getByRole('button',{name:'适应窗口',exact:true}).click();
   assert.equal((await image.boundingBox()).width,fitWidth);
+  for (let index=0;index<3;index++) await display.getByRole('button',{name:'放大',exact:true}).click();
+  const viewport=display.locator('main');
+  await viewport.evaluate(element=>element.scrollTo(0,0));
+  const bounds=await viewport.boundingBox();
+  const center={x:bounds.x+bounds.width/2,y:bounds.y+bounds.height/2};
+  const position=()=>viewport.evaluate(element=>[element.scrollLeft,element.scrollTop]);
+  await display.mouse.move(center.x,center.y);
+  await display.mouse.down();
+  await display.mouse.move(center.x-130,center.y-130,{steps:5});
+  await display.mouse.up();
+  const dragged=await position();
+  assert.ok(dragged[0]>0 && dragged[1]>0);
+  await display.mouse.move(center.x+130,center.y+130);
+  assert.deepEqual(await position(),dragged);
+  await display.mouse.move(center.x,center.y);
+  await display.mouse.down();
+  await display.mouse.move(center.x+240,center.y+240,{steps:5});
+  await display.mouse.up();
+  assert.deepEqual(await position(),[0,0]);
+  await display.getByRole('button',{name:'适应窗口',exact:true}).click();
   await display.getByRole('button',{name:'缩小',exact:true}).click();
   assert.ok((await image.boundingBox()).width<fitWidth);
   await closeStudentImage(display);
@@ -306,9 +328,35 @@ test('直连双画面可用鼠标和触控拖动小窗，截图可取消后重�
   await mobile.getByRole('button',{name:'截图',exact:true}).click();
   const jpeg=await makeImage(mobile,'image/jpeg',168);
   await chooseImage(mobile,{name:'test.jpg',mimeType:'image/jpeg',buffer:jpeg});
+  const duration=mobile.getByLabel('显示时长',{exact:true});
+  await duration.selectOption('custom');
+  const seconds=mobile.getByLabel('自定义时长（秒）');
+  await seconds.fill('0');
+  await mobile.getByRole('button',{name:'发送截图',exact:true}).click();
+  assert.equal(await seconds.evaluate(input=>input.validity.rangeUnderflow),true);
+  await seconds.fill('5');
   const mobileDisplay=await showOnStudent(mobile,168);
   assert.equal(await mobile.locator('.video-surface[data-dual]').count(),0);
   assert.equal(await control.evaluate(()=>window.cameraRequested),false);
   assert.equal(await mobileDisplay.locator('#zoom-level').textContent(),'100%');
+  const replacement=await makeImage(mobile,'image/jpeg',260);
+  await chooseImage(mobile,{name:'replacement.jpg',mimeType:'image/jpeg',buffer:replacement});
+  assert.equal(await duration.inputValue(),'');
+  await mobile.getByRole('button',{name:'发送截图',exact:true}).click();
+  await mobileDisplay.waitForFunction(()=>document.querySelector('main img')?.naturalWidth===260);
+  await mobileDisplay.waitForTimeout(5500);
   await closeStudentImage(mobileDisplay);
+
+  await chooseImage(mobile,{name:'timed.jpg',mimeType:'image/jpeg',buffer:jpeg});
+  await duration.selectOption('custom');
+  await seconds.fill('3');
+  const timedDisplay=await showOnStudent(mobile,168);
+  const shownAt=Date.now();
+  const expired=timedDisplay.waitForEvent('close',{timeout:7000}).then(()=>Date.now());
+  const stopping=application.close();
+  application.server.closeAllConnections();
+  await stopping;
+  await control.getByText(/连接已断开/).waitFor();
+  assert.equal(timedDisplay.isClosed(),false);
+  assert.ok((await expired)-shownAt>=1800);
 });

@@ -129,6 +129,7 @@ export function createRealtimeHub(server, database, options = {}) {
       if (message.type === 'ack') return acknowledge(device, connection, message);
       if (message.type === 'image-notifications-ready') {
         connection.imageNotifications = true;
+        connection.imageDuration = message.imageDuration === true;
         return;
       }
     } else {
@@ -430,6 +431,7 @@ export function createRealtimeHub(server, database, options = {}) {
     protectionStatus() { return { ...(guard?.status() ?? { level: 'disabled', telemetryHealthy: false }), watches: watches.size, maxWatches: currentWatchLimit() }; },
     isOnline(id) { return devices.get(id)?.readyState === WebSocket.OPEN; },
     canDisplayImage(id) { return devices.get(id)?.imageNotifications === true; },
+    canTimeImage(id) { return devices.get(id)?.imageDuration === true; },
     assertDeliveryCapacity(id, bytes) {
       const connection = devices.get(id);
       if (connection?.readyState !== WebSocket.OPEN) throw new HttpError(409, '学生端离线，发送失败，请在线后重新发送');

@@ -74,8 +74,18 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
   const selection = document.querySelector('#image-selection');
   const preview = document.querySelector('#image-preview');
   const cancel = document.querySelector('#cancel-image');
+  const duration = document.querySelector('#image-duration');
+  const customDuration = document.querySelector('#image-duration-custom');
+  const seconds = document.querySelector('#image-duration-seconds');
   const send = document.querySelector('#send-image');
   let selected, previewUrl, revision = 0, uploading = false, disposed = false;
+
+  function updateDuration() {
+    const custom = duration.value === 'custom';
+    customDuration.hidden = !custom;
+    seconds.required = custom;
+  }
+  duration.onchange = updateDuration;
 
   function clear() {
     selected = undefined;
@@ -83,6 +93,9 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
     previewUrl = undefined;
     preview.removeAttribute('src');
     selection.hidden = true;
+    duration.value = '';
+    seconds.value = '';
+    updateDuration();
     chooseLabel.textContent = '选择截图';
     status.textContent = 'PNG 或 JPG';
     send.disabled = true;
@@ -125,10 +138,14 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
   };
   send.onclick = async () => {
     if (!selected || uploading) return;
+    if (duration.value === 'custom' && !seconds.reportValidity()) return;
+    const displaySeconds = duration.value === 'custom' ? String(seconds.valueAsNumber) : duration.value;
     uploading = true;
-    send.disabled = choose.disabled = cancel.disabled = true;
+    send.disabled = choose.disabled = cancel.disabled = duration.disabled = seconds.disabled = true;
     try {
-      const result = await api(`/classrooms/${classroomId}/messages/image`, selected.blob, {headers:{'X-Message-Id':selected.id}});
+      const headers = {'X-Message-Id':selected.id};
+      if (displaySeconds) headers['X-Image-Display-Seconds'] = displaySeconds;
+      const result = await api(`/classrooms/${classroomId}/messages/image`, selected.blob, {headers});
       if (!disposed) {
         onSent(result.message);
         clear();
@@ -138,7 +155,7 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
     } finally {
       uploading = false;
       if (!disposed) {
-        choose.disabled = cancel.disabled = false;
+        choose.disabled = cancel.disabled = duration.disabled = seconds.disabled = false;
         send.disabled = !selected;
       }
     }
