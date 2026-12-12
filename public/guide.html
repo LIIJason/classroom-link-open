@@ -20,13 +20,13 @@
     <div class="guide-hero">
       <div class="guide-wrap">
         <h1>教室连接使用指南</h1>
-        <p>老师用手机或电脑登录网页，就能查看已获授权班级的实时画面、发送弹幕和语音。教室里的 Windows 一体机安装学生端。</p>
+        <p>在手机或电脑上查看教室画面、发送通知，或与教室进行语音和视频通话。教室里的 Windows 一体机需要安装学生端。</p>
       </div>
     </div>
     <div class="guide-wrap guide-content">
       <nav class="guide-roles" aria-label="按角色浏览">
-        <a href="#teacher"><strong>我是老师</strong><span>注册、看画面、发通知</span><span class="guide-arrow" aria-hidden="true">→</span></a>
-        <a href="#school"><strong>我是学校管理员</strong><span>开通学校、安装学生端、授权老师</span><span class="guide-arrow" aria-hidden="true">→</span></a>
+        <a href="#teacher"><strong>我是老师</strong><span>看画面、发通知、发起通话</span><span class="guide-arrow" aria-hidden="true">→</span></a>
+        <a href="#school"><strong>我是学校管理员</strong><span>接入学生端、授权老师、设置媒体共享</span><span class="guide-arrow" aria-hidden="true">→</span></a>
       </nav>
       <article class="guide-chapter guide-start" id="start">
         <div>
@@ -42,30 +42,57 @@
         </figure>
       </article>
       <article class="guide-chapter" id="teacher">
-        <header><h2>老师怎么用</h2><p>在手机或电脑的浏览器打开平台。需要发送语音时，请使用 HTTPS 地址，并允许网页使用当前设备的麦克风。</p></header>
+        <header><h2>老师怎么用</h2><p>用手机或电脑打开学校提供的平台网址。录制语音消息、发起通话时，请使用 HTTPS，并按浏览器提示允许使用麦克风。视频通话还需要摄像头权限。</p></header>
         <ol class="guide-steps">
           <li><strong>注册并加入学校</strong><p>打开本校注册链接或扫本校二维码，填姓名和账号信息，按页面要求完成验证，点「注册并申请加入」。请学校管理员启用账号并勾选你的班级。</p></li>
-          <li><strong>打开班级查看画面</strong><p>登录后，在「我的班级」点班级卡片。在线时会尝试连接屏幕，可以切换画质。使用「摄像头」或「教室麦克风」需要该设备已授权对应来源。切换到摄像头后，可用下拉框选择镜头。</p></li>
-          <li><strong>发弹幕，发完看结果</strong><p>确认顶部班级，在「班级通知 → 弹幕」输入文字并发送。在「本次发送」查看「学生端已接收」等结果。</p></li>
+          <li><strong>打开班级查看画面</strong><p>登录后，在「我的班级」点班级卡片。学生端在线时，页面会自动尝试连接教室屏幕。顶部可切换班级，画面上方可选「屏幕」或「摄像头」。用完点「结束观看」。</p></li>
         </ol>
         <figure>
           <a href="/guide-assets/teacher-watch.png">
             <picture>
-              <source media="(max-width: 700px)" srcset="/guide-assets/teacher-watch-mobile.png" width="390" height="940">
-              <img src="/guide-assets/teacher-watch.png" width="1200" height="692" alt="教师端已实时连接，可切换屏幕、摄像头与声音，也可以发送班级通知并查看结果" loading="lazy">
+              <source media="(max-width: 700px)" srcset="/guide-assets/teacher-watch-mobile.png" width="412" height="940">
+              <img src="/guide-assets/teacher-watch.png" width="1180" height="940" alt="班级观看页的画面来源、通话入口和观看设置" loading="lazy">
             </picture>
           </a>
-          <figcaption>进入班级后可以看实时画面和发通知。手机上，通知区在画面下方。图中为合成演示画面。</figcaption>
+          <figcaption>班级观看页。手机上，通知区在画面下方。图中为合成示例画面。</figcaption>
         </figure>
+        <h3>画质、声音和双画面</h3>
+        <p>展开画面下方的「观看设置」，可调整画质、选择摄像头，以及分别开启「系统声音」和「教室麦克风」。开启教室麦克风后，可以从下拉列表切换输入来源。如果出现「点此播放声音」，点一下即可收听。</p>
+        <p>「直连时显示双画面」默认关闭，浏览器会记住你的选择。开启后，当两路都直连并出画时，摄像头为主画面，教室屏幕在小窗。拖动可换位置，轻点小窗可交换主画面。中继时保持单画面。</p>
+        <p>需要保存当前画面时，点视频下方的「保存观看截图」。图片会下载到当前设备。</p>
+
+        <h3>发起语音或视频通话</h3>
+        <ol class="guide-steps">
+          <li>在「屏幕」「摄像头」旁点「语音通话」或「视频通话」。班级已开启通话、学生端在线并且所需设备可用时，教室端自动接通。</li>
+          <li>语音通话时，原来的教室画面继续播放。视频通话时，通话画面为主。确认通话和教室屏幕都直连且屏幕出画后，右下角出现可拖动、可交换的小窗。走中继时只显示通话画面。</li>
+          <li>用画面下方的麦克风和摄像头图标控制自己的声音和画面。点「挂断」后恢复普通观看。教室端可在 Windows 右下角的托盘图标查看通话状态。</li>
+        </ol>
+        <figure>
+          <a href="/guide-assets/teacher-video-call.png"><img src="/guide-assets/teacher-video-call.png" alt="手机观看页在视频通话直连时显示教室屏幕小窗，以及麦克风、摄像头和挂断按钮" loading="lazy"></a>
+          <figcaption>直连视频通话。轻点右下角小窗可交换两路画面。</figcaption>
+        </figure>
+
+        <h3>发送弹幕、语音消息和截图</h3>
+        <p>发送前核对页面顶部的班级。在「班级通知 → 弹幕」输入文字并发送，在「本次发送」查看学生端是否收到。</p>
         <div class="guide-with-figure">
           <div>
-            <h3>录完语音再发送</h3>
+            <h4>语音消息</h4>
             <p>点「语音 → 开始录音」，录好后点「停止录音」。可以先试听，再点「发送语音给…」。单条最多 60 秒，学生端按接收顺序播放。发送后在「本次发送」查看是否已播放。</p>
-            <p>要听教室里的声音，在画面下方选择「系统声音」或「教室麦克风」。如果出现「点此播放声音」，再点一下。用完点「结束观看」。</p>
           </div>
           <figure>
             <a href="/guide-assets/teacher-voice.png"><img src="/guide-assets/teacher-voice.png" width="324" height="529" alt="语音录制完成后显示试听播放器和发送语音按钮" loading="lazy"></a>
             <figcaption>录制完成后可试听或重新录音</figcaption>
+          </figure>
+        </div>
+        <div class="guide-with-figure">
+          <div>
+            <h4>截图消息</h4>
+            <p>点「截图 → 选择截图」，从电脑或手机选一张 PNG 或 JPG。核对预览，可用「取消选择」重新选图。显示时长默认是「手动关闭」，也可选定时关闭或输入 1–3600 秒。</p>
+            <p>点「发送截图」后，图片会在教室一体机上直接显示。现场可滚轮缩放，放大后按住图片拖动，点「适应窗口」恢复完整画面。</p>
+          </div>
+          <figure>
+            <a href="/guide-assets/readme-screenshot-preview.png"><img src="/guide-assets/readme-screenshot-preview.png" alt="发送截图前预览图片并设置显示时长" loading="lazy"></a>
+            <figcaption>发送前确认截图和显示时长。</figcaption>
           </figure>
         </div>
       </article>
@@ -86,7 +113,7 @@
         </figure>
         <div class="guide-with-figure guide-device-setup">
           <ol class="guide-steps" start="2">
-            <li><strong>安装学生端并提交接入申请</strong><p>在下载页点「下载 Windows x64 安装包」，运行下载的文件，阅读安装向导的授权说明并按提示完成安装。打开教室连接学生端。</p><p>按学校名称搜索，核对名称和地区，选班级、填设备名称，然后点「提交接入申请」。使用平台标准安装包时，平台地址会自动填写。</p></li>
+            <li><strong>安装学生端并提交接入申请</strong><p>下载 Windows x64 安装包，由负责部署的管理员阅读并确认安装授权。安装向导默认在完成时启动程序，之后登录当前 Windows 账号时也会自动运行。需要手动打开时，可在开始菜单搜索「教室连接学生端」。</p><p>如果平台地址为空，展开「平台地址设置」，填入学校提供的网址并保存。按学校名称搜索，核对地区，选班级、填设备名称，再点「提交接入申请」。</p></li>
           </ol>
           <figure>
             <a href="/guide-assets/student-setup.png"><img src="/guide-assets/student-setup.png" width="950" height="753" alt="学生端搜索学校、选学校和班级并提交接入申请" loading="lazy"></a>
@@ -112,9 +139,12 @@
           <a href="/guide-assets/school-teacher.png"><img src="/guide-assets/school-teacher.png" width="932" height="211" alt="老师与权限页面可同时勾选启用账号和指定班级，随后保存审批与权限" loading="lazy"></a>
           <figcaption>只勾选这位老师需要访问的班级</figcaption>
         </figure>
-        <h3>交付前做一次小测试</h3>
-        <p>请一位获授权老师从网页进入测试班级，确认屏幕、弹幕和语音。需要教室摄像头或麦克风时，按学校安排提前告知现场人员，再由本校学校管理员从一体机的学生端托盘图标进入管理并验证身份，保存相应媒体权限。Windows 也需允许设备访问，共享期间可从托盘图标查看共享状态。</p>
-        <p>管理设备时看「设备诊断」，核对在线状态、版本和连接方式。查看谁在何时访问了哪个班级，进「观看审计」。</p>
+        <h3>设置摄像头、麦克风和通话</h3>
+        <p>打开「班级管理 → 更多 ⋯ → 媒体共享」。摄像头和麦克风可以分别开关，新建班级默认开启，已有班级保留原设置。先在一体机的 Windows 设置中确认应用具备设备访问权限。关闭共享后，对应采集会停止。</p>
+        <p>双向通话默认关闭。在同一窗口勾选允许发起通话并保存，启用前请告知教室现场人员。学校管理员可以进入本校启用的班级，和获授权的老师一样观看、发通知和发起通话。语音通话需要教室麦克风，视频通话还需要教室摄像头。撤销通话或所需的共享权限会结束当前通话。</p>
+        <h3>验收和日常排查</h3>
+        <p>交付前用本校管理员或获授权老师账号进入测试班级，检查实时画面、收音、通知和通话。在「设备诊断」核对在线状态、版本和连接方式，在「观看审计」查看班级访问记录。现场关闭学生端窗口会收起到托盘，如需退出，在托盘打开「管理员管理」后验证身份并点「授权退出学生端」。</p>
+        <p>学校注销后，仍留有旧绑定的学生端会显示「解除本机绑定」。由本校管理员验证身份并确认。网络异常时旧绑定会保留，联网后可重试。</p>
       </article>
       <article class="guide-chapter guide-faq" id="troubleshooting">
         <header><h2>常见问题</h2></header>
@@ -128,11 +158,16 @@
         </details>
         <details>
           <summary>有画面但没声音，或者摄像头不能点</summary>
-          <p>先确认选对了「系统声音」或「教室麦克风」。前者来自一体机正在播放的内容，后者来自现场麦克风。浏览器出现「点此播放声音」时请点击。摄像头、教室麦克风还需要本机有对应设备，且学生端和 Windows 都已授予访问权限。</p>
+          <p>在「观看设置」确认选对了声音来源。「系统声音」来自一体机正在播放的内容，「教室麦克风」来自现场。出现「点此播放声音」时请点击。再请管理员检查班级的「媒体共享」和一体机的 Windows 设备权限。</p>
         </details>
         <details>
-          <summary>右上方显示「直连」或「中继」是什么意思</summary>
-          <p>直连是老师端与一体机之间直接传输画面。中继是在两端无法建立直连时由服务器转发，仍可观看。如果画面卡顿，可以先切换到「流畅」。</p>
+          <summary>「直连」「中继」和后台暂停是什么意思</summary>
+          <p>直连由两端直接传输，中继由服务器转发。普通观看持续中继约 30 秒后会尝试直连，两次探测至少间隔 2 分钟。探测时原画面继续播放，确认直连并出画后才切换。画面卡顿可在「观看设置」选「流畅」。</p>
+          <p>普通观看切到后台会暂停视频。走中继时，系统声音和教室麦克风也暂停传输。回到前台自动恢复，这个规则只作用于观看，班级通话会继续。</p>
+        </details>
+        <details>
+          <summary>通话接不通，或者视频通话没有屏幕小窗</summary>
+          <p>先确认学生端在线，班级已开启通话，两边的麦克风可用。视频通话还需要双方的摄像头权限。只有通话和教室屏幕都直连且屏幕出画后才会显示小窗。显示「中继」时继续使用通话画面即可。</p>
         </details>
         <details>
           <summary>注册需要验证码，或忘记了密码</summary>

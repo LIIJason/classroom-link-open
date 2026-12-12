@@ -1,6 +1,6 @@
 import { selectedRoute } from './watch-route.js';
 
-const RELAY_WAIT_MS = 90_000;
+const RELAY_WAIT_MS = 30_000;
 const ROUTE_STATS_GRACE_MS = 6_000;
 const RETRY_COOLDOWN_MS = 120_000;
 const PROBE_TIMEOUT_MS = 15_000;

@@ -11,10 +11,18 @@ test('合成采集设备忙、设备断开、连接丢失与多次重连均释�
   const source=await readFile('student/media.js','utf8');await page.route('**/student/media.js',route=>route.fulfill({contentType:'text/javascript',body:source}));
   await page.goto(origin);
   const result=await page.evaluate(async()=>{
-    const allTracks=[],signals=[],counts=[];let handle,lost,opens=0,failCamera=true,pendingPermissions;
+    const allTracks=[],signals=[],counts=[];let handle,lost,opens=0,failCamera=true,pendingPermissions,pendingCamera;
     const audio=new AudioContext(),oscillator=audio.createOscillator(),destination=audio.createMediaStreamDestination();oscillator.connect(destination);oscillator.start();
     const display=async()=>{opens++;const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;canvas.getContext('2d').fillRect(0,0,100,100);const stream=canvas.captureStream(30);stream.addTrack(destination.stream.getAudioTracks()[0].clone());allTracks.push(...stream.getTracks());return stream;};
-    Object.defineProperty(navigator,'mediaDevices',{value:{enumerateDevices:async()=>[{kind:'videoinput',deviceId:'fake-camera',label:'Synthetic'}],getDisplayMedia:display,getUserMedia:async()=>{if(failCamera)throw new DOMException('synthetic busy','NotReadableError');return display();},addEventListener(){}}});
+    Object.defineProperty(navigator,'mediaDevices',{value:{enumerateDevices:async()=>[{kind:'videoinput',deviceId:'fake-camera',label:'Synthetic'}],getDisplayMedia:display,getUserMedia:async()=>{
+      if(failCamera)throw new DOMException('synthetic busy','NotReadableError');
+      if(pendingCamera){
+        const pending=pendingCamera;
+        pendingCamera=null;
+        await pending.promise;
+      }
+      return display();
+    },addEventListener(){}}});
     class Peer{
       constructor(){this.signalingState='stable';this.connectionState='connected';}
       addTrack(track){return {track,getParameters:()=>({encodings:[{}]}),setParameters:async()=>{}};}
@@ -64,8 +72,17 @@ test('合成采集设备忙、设备断开、连接丢失与多次重连均释�
     const staleSignals = signals.some(signal => signal.watchId?.endsWith('-at-disconnect'));
     lost();
     await wait(() => allTracks.every(track => track.readyState === 'ended'));
+    const revokedCapture = Promise.withResolvers();
+    pendingCamera = revokedCapture;
+    handle({type:'watch-start',watchId:'revoked-while-capturing',iceServers:[],media:{source:'camera',systemAudio:false,microphone:false,quality:'smooth'}});
+    await wait(() => pendingCamera === null);
+    handle({type:'watch-end',watchId:'revoked-while-capturing'});
+    const revokedIndicatorCleared = counts.at(-1) === 0;
+    revokedCapture.resolve();
+    await wait(() => opens === 16 && allTracks.every(track => track.readyState === 'ended'));
+    const revokedOffer = signals.some(signal => signal.type === 'signal' && signal.watchId === 'revoked-while-capturing');
     const finalReleased=allTracks.every(track=>track.readyState==='ended');oscillator.stop();await audio.close();
-    return {busyReleased,busyRecorded,sharedStillLive,finalReleased,staleSignals,opens,finalCount:counts.at(-1)};
+    return {busyReleased,busyRecorded,sharedStillLive,finalReleased,staleSignals,revokedIndicatorCleared,revokedOffer,opens,finalCount:counts.at(-1)};
   });
-  assert.deepEqual(result,{busyReleased:true,busyRecorded:true,sharedStillLive:true,finalReleased:true,staleSignals:false,opens:15,finalCount:0});
+  assert.deepEqual(result,{busyReleased:true,busyRecorded:true,sharedStillLive:true,finalReleased:true,staleSignals:false,revokedIndicatorCleared:true,revokedOffer:false,opens:16,finalCount:0});
 });

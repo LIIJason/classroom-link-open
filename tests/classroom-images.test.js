@@ -60,8 +60,8 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   const {id:deviceId}=(await admin('/devices')).body.devices[0];
   assert.equal((await admin('/devices/approval',{deviceIds:[deviceId],replace:false})).status,200);
   await until(async()=>(await admin('/diagnostics')).body.devices[0]?.online);
-  await control.evaluate(()=>window.student.command('admin',{action:'permissions',username:'classroom-image-admin',password:'school-test-password',camera:true,microphone:false}));
-  await until(async()=>(await admin('/diagnostics')).body.devices[0]?.online);
+  assert.equal((await admin(`/classrooms/${classroom.id}/media-sharing`, {camera:true,microphone:false})).status,200);
+  await until(()=>control.evaluate(async()=>(await window.student.command('media-permissions')).camera));
 
   const browser=await chromium.launch({channel:'msedge'});
   t.after(()=>browser.close());
@@ -92,6 +92,7 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
       };
     },{realTurn:!!turnUrl});
     await page.goto(origin+'/#classroom/'+classroom.id);
+    await page.locator('#watch-settings summary').click();
     return page;
   }
   const {defaultBrowserType, ...phone}=devices['Pixel 7'];
@@ -196,6 +197,22 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
     assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
     await control.evaluate(()=>window.releaseCamera());
     await desktop.locator('.video-surface[data-dual][data-extra-main]').waitFor();
+    const primaryBeforePause=await desktop.locator('#screen-video').evaluate(video=>video.srcObject.id);
+    const setHidden=hidden=>desktop.evaluate(value=>{
+      Object.defineProperty(document,'hidden',{value,configurable:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+    },hidden);
+    await setHidden(true);
+    await desktop.locator('#swap-video').waitFor({state:'hidden'});
+    assert.equal(await desktop.locator('#extra-video').evaluate(video=>video.srcObject),null);
+    assert.equal(await dual.isChecked(),true);
+    await control.evaluate(()=>{window.cameraRequested=false;});
+    await setHidden(false);
+    await until(()=>control.evaluate(()=>window.cameraRequested));
+    assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
+    await control.evaluate(()=>window.releaseCamera());
+    await desktop.locator('.video-surface[data-dual][data-extra-main]').waitFor();
+    assert.equal(await desktop.locator('#screen-video').evaluate(video=>video.srcObject.id),primaryBeforePause);
   }
 
   async function makeImage(page,type,width) {
@@ -312,11 +329,12 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   assert.ok((await image.boundingBox()).width<fitWidth);
   await closeStudentImage(display);
   await desktop.reload();
+  await desktop.locator('#watch-settings summary').click();
   await dual.waitFor();
   assert.equal(await dual.isChecked(),true);
   await dual.uncheck();
   await desktop.reload();
-  await dual.waitFor();
+  await dual.waitFor({state:'attached'});
   assert.equal(await dual.isChecked(),false);
   await desktop.close();
 

@@ -74,13 +74,14 @@ export function showClasses(shell,classes,user,deletedCount=0){
       const act=(key,t)=>`<button class="${key==='delete'?'danger':'secondary'} small" data-action="${key}-classroom" data-id="${c.id}" data-name="${name}">${t}</button>`;
       return `<article class="class-row"><h3>${paused?name:'<a href="#classroom/'+c.id+'">'+name+'</a>'}</h3>
       <span>${esc(c.deviceName??'—')}</span><span>${label}</span><span>${esc(c.version??'—')}</span><span>${c.teacherCount} 人</span>
-      <details name="class-menu"><summary>更多 ⋯</summary><div class="pop">${act('rename','重命名')}${paused?act('resume','恢复使用'):act('pause','停用')}${act('delete','删除班级')}</div></details></article>`;
+      <details name="class-menu"><summary>更多 ⋯</summary><div class="pop"><button class="secondary small" data-action="classroom-media" data-id="${c.id}" data-name="${name}" data-camera="${c.shareCamera ?? ''}" data-microphone="${c.shareMicrophone ?? ''}" data-allow-calls="${c.allowCalls === 1}">媒体共享</button>${act('rename','重命名')}${paused?act('resume','恢复使用'):act('pause','停用')}${act('delete','删除班级')}</div></details></article>`;
     }).join('');
   }
   $('#class-filter').oninput=()=>render();render();
 }
 export function showViewer(root,brand,user,c,classes){
   const name=esc(c.name);
+  const canCall=['school_admin','teacher'].includes(user.role);
   root.innerHTML=`<div class="watch-head">${brand}<span>${esc(user.schoolName)}</span><a href="#security">${esc(user.name)}</a></div>
   <main class="watch-main">
     <header class="between"><div><small>${esc(user.schoolName)}</small>
@@ -88,9 +89,11 @@ export function showViewer(root,brand,user,c,classes){
     <a class="button secondary" href="#">结束观看</a></header>
     <div class="watch-grid"><section class="viewer">
       <div class="watch-controls"><div class="segments" role="group" aria-label="画面来源"><button id="screen-mode" aria-pressed="true">${navIcon('devices')}屏幕</button><button id="camera-mode" aria-pressed="false" disabled>${navIcon('camera')}摄像头</button></div>
-      <select id="camera-source" aria-label="教室摄像头" hidden><option value="">默认摄像头</option></select>
-      <b id="route" class="route"></b><select id="video-quality" aria-label="画质"><option value="auto">画质 · 自动</option><option value="smooth">流畅</option><option value="standard">标准</option><option value="high">高清</option></select></div>
+      ${canCall ? `<div id="call-dial" role="group" aria-label="发起通话"><button type="button" data-call-mode="voice">语音通话</button>
+      <button type="button" data-call-mode="video">视频通话</button></div>` : ''}</div>
+      ${canCall ? '<div id="call-bar" class="watch-controls" hidden><b id="call-route" class="route"></b></div>' : ''}
       <div class="video-surface">
+        ${canCall ? '<video id="call-video" autoplay playsinline muted hidden></video>' : ''}
         <video id="screen-video" autoplay playsinline muted></video>
         <video id="extra-video" autoplay playsinline muted aria-hidden="true"></video>
         <canvas id="reconnecting-frame" aria-hidden="true" hidden></canvas>
@@ -98,12 +101,25 @@ export function showViewer(root,brand,user,c,classes){
         <button type="button" id="swap-video" title="轻点交换画面，拖动可移动小窗" hidden><span></span><span aria-hidden="true">⇄</span></button>
         <button type="button" id="fullscreen" aria-label="全屏">⛶</button>
       </div>
-      <div class="stream-state"><span id="watch-status" role="status"></span><button id="retry-watch" hidden>重新连接</button><span id="video-statistics"></span><button type="button" id="capture-frame" disabled>${navIcon('image')}保存观看截图</button></div>
+      ${canCall ? `<div id="classroom-call" aria-label="教室通话">
+        <div id="call-feedback"><span id="call-status" role="status" hidden></span></div>
+        <div id="call-actions" role="group" aria-label="通话控制" hidden>
+          <button type="button" id="call-microphone" aria-label="我的麦克风" title="我的麦克风" aria-pressed="true">${navIcon('microphone')}</button>
+          <button type="button" id="call-camera" aria-label="我的摄像头" title="我的摄像头" aria-pressed="true">${navIcon('camera')}</button>
+          <button type="button" id="call-hangup" class="danger">挂断</button>
+        </div>
+        <button type="button" id="call-play-audio" class="secondary" hidden>播放通话声音</button>
+        <audio id="call-audio" autoplay hidden></audio>
+      </div>` : ''}
+      <div class="stream-state"><b id="route" class="route"></b><span id="watch-status" role="status"></span><button id="retry-watch" hidden>重新连接</button><span id="video-statistics"></span><button type="button" id="capture-frame" disabled>${navIcon('image')}保存观看截图</button></div>
+      <button id="resume-audio" hidden>点此播放声音</button>
+      <details id="watch-settings"><summary>观看设置</summary>
+      <div class="watch-settings-selects"><select id="camera-source" aria-label="教室摄像头" hidden><option value="">默认摄像头</option></select>
+      <select id="video-quality" aria-label="画质"><option value="auto">画质 · 自动</option><option value="smooth">流畅</option><option value="standard">标准</option><option value="high">高清</option></select></div>
       <div class="audio-row"><label>系统声音<input id="request-system-audio" type="checkbox" aria-label="接收系统声音"></label>
         <label>教室麦克风<input id="request-microphone" aria-label="接收教室麦克风" type="checkbox" disabled></label>
         <select id="microphone-source" aria-label="教室麦克风来源" hidden disabled></select>
-        <label><input id="request-dual-view" type="checkbox">直连时显示双画面</label>
-        <button id="resume-audio" hidden>点此播放声音</button></div>
+        <label><input id="request-dual-view" type="checkbox">直连时显示双画面</label></div></details>
       <div id="media-permission-status" role="status"></div><div id="microphone-status" role="status"></div><div id="quality-status" role="status"></div>
       <audio id="remote-system-audio" hidden></audio><audio id="remote-microphone-audio" hidden></audio></section>
     <section class="composer paper">
@@ -157,8 +173,9 @@ export function showViewer(root,brand,user,c,classes){
     if(active!=='voice')$('#voice-preview').pause();
   };
   $('#fullscreen').onclick=()=>{
-    const video=$('#screen-video');
-    const surface=video.parentElement;
+    const surface=$('.video-surface');
+    const video=$('.viewer[data-call-picture] .video-surface:not([data-call-screen-main]) #call-video') ??
+      $('.video-surface[data-extra-main] #extra-video') ?? $('#screen-video');
     if(document.fullscreenElement===surface)document.exitFullscreen().catch(()=>{});
     else if(surface.requestFullscreen)surface.requestFullscreen().catch(()=>video.webkitEnterFullscreen?.());
     else video.webkitEnterFullscreen?.();

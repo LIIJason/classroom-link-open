@@ -9,7 +9,12 @@ function consumeInstallationConsent(directory, settings, persist) {
   const agreement = /^version=2\r?\nagreement=1\r?\nmicrophone=1\r?\ncamera=1\r?\n?$/.test(content);
   const match = agreement ? [null,'1','1'] : /^version=1\r?\nmicrophone=([01])\r?\ncamera=([01])\r?\n?$/.exec(content);
   if (!match) { unlinkSync(file); return settings; }
-  const updated = { ...settings, allowMicrophone: match[1] === '1', allowCamera: match[2] === '1', installationConsentPending: !settings.encryptedToken };
+  if (settings.encryptedToken || settings.installationAgreementVersion ||
+      Object.hasOwn(settings, 'allowMicrophone') || Object.hasOwn(settings, 'allowCamera')) {
+    unlinkSync(file);
+    return settings;
+  }
+  const updated = { ...settings, allowMicrophone: match[1] === '1', allowCamera: match[2] === '1', installationConsentPending: true };
   if(agreement){updated.installationAgreementVersion=1;updated.installationAgreementAcceptedAt=Date.now();}
   persist(updated);
   unlinkSync(file);

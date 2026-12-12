@@ -1,6 +1,6 @@
 {
   "name": "classroom-platform",
-  "version": "0.4.19",
+  "version": "0.4.23",
   "private": true,
   "description": "多学校教室屏幕与通知平台",
   "main": "student/main.cjs",
@@ -51,6 +51,9 @@
       "public/styles.css",
       "package.json",
       "public/quality.js",
+      "public/call-peer.js",
+      "public/call-video-quality.js",
+      "public/watch-route.js",
       "public/release-key.json"
     ],
     "win": {

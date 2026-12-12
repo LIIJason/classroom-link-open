@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirectProbe } from '../public/direct-probe.js';
 
-test('直连探测仅适用于确认走中继的观看，网络变化可提前触发且失败后限频', async t => {
+test('确认走中继 30 秒后首次探测，失败后至少间隔 2 分钟', async t => {
   let time = 0;
   const sent = [];
   const probe = createDirectProbe({
@@ -23,13 +23,15 @@ test('直连探测仅适用于确认走中继的观看，网络变化可提前�
   assert.equal(sent.length, 0);
 
   probe.observe('relay', 'watch-a');
-  time = 89_999;
+  time = 29_999;
   probe.observe('relay', 'watch-a');
   assert.equal(sent.length, 0);
-  probe.networkChanged('watch-a');
-  probe.networkChanged('watch-a');
+  time++;
+  probe.observe('relay', 'watch-a');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].action, 'start');
+  probe.networkChanged('watch-a');
+  assert.equal(sent.length, 1);
   await probe.handle({ ...sent[0], action: 'cancel' });
   time += 119_999;
   probe.observe('relay', 'watch-a');
@@ -131,14 +133,14 @@ test('5G 线路统计短暂缺报后恢复中继，保留探测计时', t => {
   probe.setEnabled(true);
   probe.observe('relay', 'watch-a');
 
-  time = 80_819;
+  time = 20_819;
   probe.observe('unknown', 'watch-a');
   probe.networkChanged('watch-a');
   assert.equal(sent.length, 0);
-  time = 82_827;
+  time = 22_827;
   probe.observe('relay', 'watch-a');
   assert.equal(sent.length, 0);
-  time = 100_546;
+  time = 40_546;
   probe.observe('relay', 'watch-a');
   assert.deepEqual(sent.map(message => message.action), ['start']);
 });

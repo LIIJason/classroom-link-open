@@ -26,6 +26,7 @@ test('学校资料、搜索、停用即时断开观看但保留绑定，恢复�
   const classroom=(await admin('/classrooms',{name:'一班'})).body;
   const device=(await client()('/devices/apply',{schoolId:id,classroomId:classroom.id,name:'设备'})).body;
   await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+  const pending=(await client()('/devices/apply',{schoolId:id,classroomId:classroom.id,name:'备用设备'})).body;
   const hardware=await connection(t,origin,{Authorization:`Bearer ${device.token}`});
   const viewer=await connection(t,origin,{Cookie:admin.cookie,Origin:origin});
   viewer.socket.send(JSON.stringify({type:'watch',classroomId:classroom.id}));
@@ -36,8 +37,10 @@ test('学校资料、搜索、停用即时断开观看但保留绑定，恢复�
   const stats=(await platform('/platform/schools?q='+encodeURIComponent('管理学校'))).body.schools;
   assert.equal(stats.length,1); assert.equal(stats[0].watches,1);assert.equal(stats[0].onlineDevices,1);
   assert.equal((await platform(`/platform/schools/${id}/manage`,{action:'edit',name:'管理学校新名',region:'四川成都',contact:'新联系人',phone:'13800138000',reason:'更新学校联系电话'})).status,200);
+  const closed=once(hardware.socket,'close');
   assert.equal((await platform(`/platform/schools/${id}/manage`,{action:'pause',reason:'学校暂停试用安排'})).status,200);
   await viewer.next('watch-end');
+  assert.equal((await closed)[0],4001);
   assert.equal((await admin('/me')).status,401);
   assert.equal((await client()('/login',{username:'managed-admin',password:'school-test-password'})).status,403);
   const poll=await fetch(origin+'/api/devices/me',{headers:{Authorization:`Bearer ${device.token}`}});
@@ -47,7 +50,89 @@ test('学校资料、搜索、停用即时断开观看但保留绑定，恢复�
   assert.equal((await platform(`/platform/schools/${id}/manage`,{action:'resume',reason:'恢复学校试用安排'})).status,200);
   assert.equal((await admin('/me')).status,401);
   assert.equal((await admin('/login',{username:'managed-admin',password:'school-test-password'})).status,200);
-  assert.equal((await admin('/devices')).body.devices[0].id,device.id);
+  const devices=(await admin('/devices')).body.devices;
+  assert.equal(devices.find(item=>item.id===device.id).status,'approved');
+  assert.equal(devices.find(item=>item.id===pending.id).status,'pending');
+  await connection(t,origin,{Authorization:`Bearer ${device.token}`});
+});
+
+test('停用并解绑确认当前数量，断开设备并作废旧凭据，恢复学校后保留老师与班级授权', {timeout:30_000}, async t=>{
+  const {school,platform,client,origin}=await setup(t);
+  const admin=await school('unbind-admin','解绑验收学校');
+  const id=(await admin('/me')).body.user.schoolId;
+  const classroom=(await admin('/classrooms',{name:'验收一班'})).body;
+  const offlineClass=(await admin('/classrooms',{name:'验收二班'})).body;
+  const other=await school('unbind-other','隔离验收学校');
+  const otherId=(await other('/me')).body.user.schoolId;
+  const otherClass=(await other('/classrooms',{name:'外校班级'})).body;
+  const teacher=client();
+  const invite=(await admin('/school/invite')).body.token;
+  const registration=await teacher('/teachers/register',{inviteToken:invite,username:'unbind-teacher',name:'验收老师',password:'teacher-test-password'});
+  assert.equal(registration.status,201);
+  assert.equal((await admin(`/teachers/${registration.body.userId}/authorization`,{active:true,classroomIds:[classroom.id]})).status,200);
+
+  async function apply(room=classroom,schoolId=id){
+    const result=await client()('/devices/apply',{schoolId,classroomId:room.id,name:'验收设备'});
+    assert.equal(result.status,201);
+    return result.body;
+  }
+  const online=await apply(), offline=await apply(offlineClass), pending=await apply();
+  assert.equal((await admin('/devices/approval',{deviceIds:[online.id,offline.id],replace:false})).status,200);
+  const foreign=await apply(otherClass,otherId);
+  assert.equal((await other('/devices/approval',{deviceIds:[foreign.id],replace:false})).status,200);
+  const deviceSocket=device=>connection(t,origin,{Authorization:`Bearer ${device.token}`});
+  const hardware=await deviceSocket(online), foreignHardware=await deviceSocket(foreign);
+  const endpoint=`/platform/schools/${id}/manage`;
+  const preview=`/platform/schools/${id}/unbind-preview`;
+  assert.equal((await admin(preview)).status,403);
+  assert.equal((await platform(endpoint,{action:'pause-unbind',reason:'验证缺少影响数量的操作'})).status,409);
+
+  const browser=await chromium.launch({channel:process.platform==='win32'?'msedge':undefined,headless:true});
+  t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width:390,height:844}});
+  await context.addCookies([{name:'classroom_session',value:platform.cookie.split('=')[1],url:origin}]);
+  const page=await context.newPage();
+  await page.goto(origin+'/#schools');
+  const card=page.locator('#school-list article').filter({hasText:'解绑验收学校'});
+  await card.getByRole('button',{name:'停用学校并解绑全部设备',exact:true}).click();
+  const dialog=page.locator('dialog');
+  await dialog.getByText('已绑定设备 2 台 · 待审批设备申请 1 条',{exact:true}).waitFor();
+  const late=await apply();
+  const confirm=dialog.getByRole('button',{name:'确认停用学校并解绑全部设备',exact:true});
+  await dialog.getByLabel('操作原因',{exact:true}).fill('验收停用并解绑设备');
+  await confirm.click();
+  await dialog.getByText('已绑定设备 2 台 · 待审批设备申请 2 条',{exact:true}).waitFor();
+  assert.equal(hardware.socket.readyState,WebSocket.OPEN);
+  const disconnected=once(hardware.socket,'close');
+  await confirm.click();
+  await card.getByText('已停用',{exact:true}).waitFor();
+  assert.equal((await disconnected)[0],4001);
+  assert.equal(foreignHardware.socket.readyState,WebSocket.OPEN);
+  const credentials=(device)=>fetch(origin+'/api/devices/me',{headers:{Authorization:`Bearer ${device.token}`}});
+  for(const device of [online,offline,pending,late]) assert.equal((await credentials(device)).status,401);
+  assert.equal((await client()('/devices/apply',{schoolId:id,classroomId:classroom.id,name:'停用期间申请'})).status,404);
+
+  assert.equal((await platform(endpoint,{action:'resume',reason:'验收后恢复学校使用'})).status,200);
+  assert.equal((await admin('/login',{username:'unbind-admin',password:'school-test-password'})).status,200);
+  assert.equal((await admin('/classrooms')).body.classrooms.length,2);
+  assert.equal((await teacher('/login',{username:'unbind-teacher',password:'teacher-test-password'})).status,200);
+  assert.deepEqual((await teacher('/classrooms')).body.classrooms.map(room=>room.id),[classroom.id]);
+  const denied=new WebSocket(origin.replace('http:','ws:')+'/socket',{headers:{Authorization:`Bearer ${online.token}`}});
+  denied.on('error',()=>{});
+  t.after(()=>denied.terminate());
+  const [,response]=await once(denied,'unexpected-response');
+  response.resume();
+  assert.equal(response.statusCode,401);
+  const devices=(await admin('/devices')).body.devices;
+  for(const device of [online,offline]) assert.equal(devices.find(item=>item.id===device.id).status,'replaced');
+  for(const device of [pending,late]) assert.equal(devices.find(item=>item.id===device.id).status,'rejected');
+  assert.equal((await admin('/devices/approval',{deviceIds:[pending.id],replace:false})).status,409);
+  const fresh=await apply();
+  assert.equal((await credentials(online)).status,401);
+  assert.equal((await admin('/devices/approval',{deviceIds:[fresh.id],replace:false})).status,200);
+  await deviceSocket(fresh);
+  const audit=(await platform('/platform/audit')).body.records.find(record=>record.action==='pause-unbind');
+  assert.deepEqual(JSON.parse(audit.detail),{reason:'验收停用并解绑设备',boundDevices:2,pendingApplications:2});
 });
 
 test('重置链接一次性、旧链接作废、密码与重置标识不写审计，交接撤销旧管理员身份',async t=>{
@@ -270,6 +355,71 @@ test('学校管理分离已注销记录，移动端可查看期限并恢复到�
   await page.getByRole('link',{name:'← 返回学校管理'}).click();
   const schoolCard=page.locator('#school-list article').filter({has:page.getByRole('heading',{name:'历史验收学校',exact:true})});
   await schoolCard.getByText('已停用',{exact:true}).waitFor();
+});
+
+test('已注销学校可批量解绑，数量变化须再次确认，恢复后班级和老师授权仍有效', {timeout:30_000}, async t=>{
+  const {school,platform,client,origin}=await setup(t);
+  const admin=await school('closed-unbind-admin','注销解绑验收学校');
+  const schoolId=(await admin('/me')).body.user.schoolId;
+  const room=(await admin('/classrooms',{name:'注销验收一班'})).body;
+  const secondRoom=(await admin('/classrooms',{name:'注销验收二班'})).body;
+  const teacher=client();
+  const inviteToken=(await admin('/school/invite')).body.token;
+  const {userId}= (await teacher('/teachers/register',{inviteToken,username:'closed-unbind-teacher',name:'验收老师',password:'teacher-test-password'})).body;
+  assert.equal((await admin(`/teachers/${userId}/authorization`,{active:true,classroomIds:[room.id]})).status,200);
+  const apply=async classroom=>(await client()('/devices/apply',{schoolId,classroomId:classroom.id,name:'注销验收设备'})).body;
+  const first=await apply(room), second=await apply(secondRoom), pending=await apply(room);
+  assert.equal((await admin('/devices/approval',{deviceIds:[first.id,second.id],replace:false})).status,200);
+  const send=async (device,path,body)=>{
+    const response=await fetch(origin+'/api/devices/'+path,{method:body?'POST':'GET',headers:{Authorization:`Bearer ${device.token}`,'Content-Type':'application/json','X-Classroom-Request':'1'},body:body&&JSON.stringify(body)});
+    return {status:response.status,body:await response.json()};
+  };
+  const hardware=await connection(t,origin,{Authorization:`Bearer ${first.token}`});
+  const manage=`/platform/schools/${schoolId}/manage`;
+  const reason='注销学校解绑验收操作';
+  assert.equal((await platform(manage,{action:'unbind',reason,confirmedCounts:{boundDevices:2,pendingApplications:1}})).status,409);
+  const disconnected=once(hardware.socket,'close');
+  assert.equal((await platform(manage,{action:'pause',reason})).status,200);
+  assert.equal((await disconnected)[0],4001);
+  assert.equal((await platform(manage,{...sensitive('注销解绑验收学校'),action:'close'})).status,200);
+  const before=(await platform('/platform/schools')).body.schools.find(item=>item.id===schoolId);
+
+  const browser=await chromium.launch({channel:process.platform==='win32'?'msedge':undefined,headless:true});
+  t.after(()=>browser.close());
+  const context=await browser.newContext({viewport:{width:390,height:844}});
+  await context.addCookies([{name:'classroom_session',value:platform.cookie.split('=')[1],url:origin}]);
+  const page=await context.newPage();
+  await page.goto(origin+'/#schools-closed');
+  await page.getByRole('button',{name:'解绑全部设备',exact:true}).click();
+  const dialog=page.locator('dialog');
+  await dialog.getByText('已绑定设备 2 台 · 待审批设备申请 1 条',{exact:true}).waitFor();
+  const grant=await send(first,'admin-authorize',{action:'verify',username:'closed-unbind-admin',password:'school-test-password'});
+  assert.equal(grant.status,200);
+  assert.equal((await send(first,'admin-authorize',{action:'unbind',authorization:grant.body.authorization})).status,200);
+  await dialog.getByLabel('操作原因',{exact:true}).fill(reason);
+  const confirm=dialog.getByRole('button',{name:'确认解绑全部设备',exact:true});
+  await confirm.click();
+  await dialog.getByText('已绑定设备 1 台 · 待审批设备申请 1 条',{exact:true}).waitFor();
+  assert.equal((await send(second,'me')).body.device.status,'approved');
+  assert.equal((await send(pending,'me')).body.device.status,'pending');
+  assert.equal((await send(pending,'cancel',{})).status,403);
+  await confirm.click();
+  await dialog.waitFor({state:'detached'});
+  const after=(await platform('/platform/schools')).body.schools.find(item=>item.id===schoolId);
+  assert.equal(after.lifecycle,'closed');
+  assert.equal(after.closedAt,before.closedAt);
+  for(const device of [first,second,pending]){
+    const invalid=await send(device,'me');
+    assert.equal(invalid.status,401);
+    assert.equal(invalid.body.code,'device-binding-invalid');
+  }
+  assert.equal((await platform(manage,{action:'restore',reason})).status,200);
+  assert.equal((await platform(manage,{action:'resume',reason})).status,200);
+  assert.equal((await admin('/login',{username:'closed-unbind-admin',password:'school-test-password'})).status,200);
+  assert.equal((await admin('/classrooms')).body.classrooms.length,2);
+  assert.equal((await admin('/devices/approval',{deviceIds:[pending.id],replace:false})).status,409);
+  assert.equal((await teacher('/login',{username:'closed-unbind-teacher',password:'teacher-test-password'})).status,200);
+  assert.deepEqual((await teacher('/classrooms')).body.classrooms.map(item=>item.id),[room.id]);
 });
 
 test('已拒绝申请有独立历史页面，设备诊断仅列已开通学校',async t=>{

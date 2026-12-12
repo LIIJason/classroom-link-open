@@ -6,6 +6,7 @@ import { createDirectProbe } from './direct-probe.js';
 import { createDirectExtra } from './direct-extra.js';
 import { bindSmallVideoDrag } from './small-video.js';
 import {downloadVideoFrame, mountImageMessage} from './classroom-images.js';
+import { mountClassroomCall } from './classroom-call.js';
 
 export function mountClassroom(classroom, notify) {
   const video = document.querySelector('#screen-video');
@@ -41,19 +42,26 @@ export function mountClassroom(classroom, notify) {
   let lastGood,selection,restoreOnFailure=false,changeTimer;
   let lastRoute=null,routeSentAt=0;
   let hadDirect=false, directSince=null, extraAllowed=false, dual=false, preferredMain, recoveryPending=false;
-  const viewName = {camera:'摄像头', screen:'教室屏幕'};
+  let callRoute = null, callScreenReady = false, callScreenMain = false, watchCorner;
+  const viewName = {camera:'摄像头', screen:'教室屏幕', call:'通话画面'};
   const otherSource = value => value === 'screen' ? 'camera' : 'screen';
   function mainSource() { return dual ? preferredMain ?? 'camera' : source; }
   function mainVideo() { return surface.hasAttribute('data-extra-main') ? extraVideo : video; }
   function applyLayout() {
-    const main = mainSource();
-    if (!dual) resetSmallVideoDrag();
-    surface.toggleAttribute('data-dual', dual);
-    surface.toggleAttribute('data-extra-main', dual && main !== activeSource);
-    swapVideo.hidden = mainVideoLabel.hidden = !dual;
+    const inCall = callRoute !== null;
+    const main = inCall ? (callScreenMain ? 'screen' : 'call') : mainSource();
+    const small = inCall ? (callScreenMain ? 'call' : 'screen') : otherSource(main);
+    const hasSmall = inCall ? callScreenReady : dual;
+    if (!hasSmall) resetSmallVideoDrag();
+    surface.toggleAttribute('data-call-screen', inCall && hasSmall);
+    surface.toggleAttribute('data-call-screen-main', inCall && callScreenMain);
+    surface.toggleAttribute('data-dual', !inCall && dual);
+    surface.toggleAttribute('data-extra-main', !inCall && dual && main !== activeSource);
+    swapVideo.hidden = mainVideoLabel.hidden = !hasSmall;
     mainVideoLabel.textContent = viewName[main];
-    swapVideo.firstElementChild.textContent = viewName[otherSource(main)];
-    swapVideo.setAttribute('aria-label', '将' + viewName[otherSource(main)] + '切换为主画面');
+    swapVideo.firstElementChild.textContent = viewName[small];
+    swapVideo.setAttribute('aria-label', '将' + viewName[small] + '切换为主画面');
+    if (inCall) return;
     screenMode.setAttribute('aria-pressed', main === 'screen');
     cameraMode.setAttribute('aria-pressed', main === 'camera');
     cameraSelect.hidden = source !== 'camera' && !(dual && main === 'camera');
@@ -71,7 +79,12 @@ export function mountClassroom(classroom, notify) {
       applyLayout();
     },
   });
-  const resetSmallVideoDrag = bindSmallVideoDrag(surface, swapVideo, () => moveMain(otherSource(mainSource())));
+  const resetSmallVideoDrag = bindSmallVideoDrag(surface, swapVideo, () => {
+    if (callScreenReady) {
+      callScreenMain = !callScreenMain;
+      applyLayout();
+    } else moveMain(otherSource(mainSource()));
+  });
   const retry=$('#retry-watch'),resume=$('#resume-audio');
   function publishRoute(route){
     if(disposed||!watchId)return;
@@ -81,10 +94,15 @@ export function mountClassroom(classroom, notify) {
       signal({type:'watch-route',watchId,route});
       lastRoute=route;routeSentAt=Date.now();
     }
+    if (watchMode === 'call-screen') {
+      updateCallScreen();
+      if (route === 'relay') problem('教室屏幕无法直连');
+      return;
+    }
     if (route === 'direct') {
       hadDirect = true;
       directSince ??= Date.now();
-      if (dualSelect.checked && extraAllowed && Date.now() - directSince >= 2000 && video.readyState >= 2 && video.videoWidth) extra.start(watchId, cameraSelect.value);
+      if (!document.hidden && dualSelect.checked && extraAllowed && Date.now() - directSince >= 2000 && video.readyState >= 2 && video.videoWidth) extra.start(watchId, cameraSelect.value);
     } else {
       if (route === 'relay') hadDirect = false;
       directSince = null;
@@ -98,6 +116,14 @@ export function mountClassroom(classroom, notify) {
   }
   function problem(message){
     if(disposed)return;
+    if (watchMode === 'call-screen') {
+      const generation = ++connectionGeneration;
+      socket?.close();
+      socket = null;
+      releasePeer();
+      later(() => { if (generation === connectionGeneration && watchMode === 'call-screen') connect(); }, 15_000);
+      return;
+    }
     watchStatus.textContent=message;
     retry.hidden=false;
     if(restoreOnFailure&&lastGood&&!changeTimer){
@@ -118,6 +144,7 @@ export function mountClassroom(classroom, notify) {
   const results = document.querySelector('#message-results');
   const timers = new Set();
   let disposed = false;
+  let watchMode = 'normal';
   let socket;
   let peer;
   let watchId;
@@ -147,7 +174,7 @@ export function mountClassroom(classroom, notify) {
     },
   });
   function networkChanged() {
-    if (peer?.connectionState === 'connected') directProbe.networkChanged(watchId);
+    if (watchMode === 'normal' && !document.hidden && peer?.connectionState === 'connected') directProbe.networkChanged(watchId);
   }
 
   function later(operation, delay) {
@@ -157,6 +184,17 @@ export function mountClassroom(classroom, notify) {
   function signal(message) {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
   }
+  let backgroundVideoPause = false;
+  function updateVisibility() {
+    if (callRoute !== null) updateWatchingForCall();
+    if (watchId && backgroundVideoPause) {
+      signal({type:'watch-visibility', watchId, paused:document.hidden});
+    }
+    if (document.hidden) extra.restart();
+    else if (lastRoute === 'direct') publishRoute(lastRoute);
+    lastVideoSample = null;
+    updateCaptureButton();
+  }
   function releasePeer() {
     directProbe.reset();
     extra.reset();
@@ -165,6 +203,7 @@ export function mountClassroom(classroom, notify) {
     hadDirect=false;
     directSince=null;
     extraAllowed=false;
+    backgroundVideoPause=false;
     pendingMicrophone = undefined;
     microphoneSource.hidden = microphoneSource.disabled = true;
     microphoneStatus.textContent = '';
@@ -172,6 +211,7 @@ export function mountClassroom(classroom, notify) {
     peer?.close();
     peer = null;
     video.srcObject = null;
+    updateCallScreen();
     updateCaptureButton();
     for (const player of Object.values(audioPlayers)) { player.pause(); player.srcObject = null; }
     streamRoles = {};
@@ -185,6 +225,9 @@ export function mountClassroom(classroom, notify) {
     const stream = event.streams[0] ?? new MediaStream([event.track]);
     if (event.track.kind === 'video') {
       video.srcObject = stream;
+      if (watchMode === 'call-screen') {
+        for (const eventName of ['mute', 'unmute', 'ended']) event.track.addEventListener(eventName, updateCallScreen);
+      }
       updateCaptureButton();
       video.muted = true;
       try { await video.play(); } catch { if (peer === currentPeer) video.controls = true; }
@@ -210,13 +253,17 @@ export function mountClassroom(classroom, notify) {
       updateCaptureButton();
       if (state === 'connected') {
         recoveryPending = false;
-        lastGood = { ...selection };
+        if (watchMode === 'normal') lastGood = { ...selection };
         restoreOnFailure = false;
         retry.hidden = true;
         watchStatus.textContent = '● 实时连接';
         publishRoute('connecting');
       } else if (['failed', 'disconnected'].includes(state)) {
         publishRoute('connecting');
+        if (watchMode === 'call-screen') {
+          if (state === 'failed') problem('教室屏幕无法直连');
+          return;
+        }
         directProbe.observe('connecting', watchId);
         if (hadDirect && retry.hidden) {
           watchStatus.textContent = '正在恢复单画面…';
@@ -234,6 +281,7 @@ export function mountClassroom(classroom, notify) {
     connect(true);
   }
   function connect(keepFrame = false) {
+    if (disposed || watchMode === 'paused') return;
     const generation = ++connectionGeneration;
     if (keepFrame === true && video.readyState >= 2 && video.videoWidth) {
       try {
@@ -250,14 +298,16 @@ export function mountClassroom(classroom, notify) {
     releasePeer();
     watchStatus.textContent = keepFrame === true ? '正在恢复单画面…' : '正在连接学生端…';
     retry.hidden=true;
-    activeSource = source;
-    selection={source,cameraId:cameraSelect.value,systemAudio:systemSelect.checked,microphone:microphoneSelect.checked,microphoneId,quality:qualitySelect.value};
+    const callScreen = watchMode === 'call-screen';
+    activeSource = callScreen ? 'screen' : source;
+    selection = callScreen ? {source:'screen', systemAudio:false, microphone:false, quality:savedQuality('screen')}
+      : {source,cameraId:cameraSelect.value,systemAudio:systemSelect.checked,microphone:microphoneSelect.checked,microphoneId,quality:qualitySelect.value};
     qualityStatus.textContent = '等待学生端确认画质';
     protectionLevel = 'normal';
     const connection = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/socket`);
     socket = connection;
     let processing = Promise.resolve();
-    connection.onopen = () => {if(!disposed&&socket===connection)signal({type:'watch',classroomId:classroom.id,media:selection});};
+    connection.onopen = () => {if(!disposed&&socket===connection)signal({type:'watch',classroomId:classroom.id,media:selection,videoPaused:document.hidden,...(callScreen && {directOnly:true})});};
     later(()=>{if(socket===connection&&peer?.connectionState!=='connected'&&retry.hidden)problem('连接超时，请检查网络');},22000);
     connection.onmessage = (event) => {
       processing = processing.then(async () => {
@@ -265,10 +315,12 @@ export function mountClassroom(classroom, notify) {
         const message = JSON.parse(event.data);
         if (message.type === 'watch-start') {
           watchId = message.watchId;
+          backgroundVideoPause = message.backgroundVideoPause === true;
           const currentPeer = new RTCPeerConnection({ iceServers: message.iceServers });
           peer = currentPeer;
           publishRoute('connecting');
           bindViewingPeer(currentPeer);
+          updateVisibility();
         } else if (message.type === 'watch-extra' || (message.type === 'signal' && message.extraId)) {
           await extra.handle(message);
         } else if (message.type === 'watch-probe' || (message.type === 'signal' && message.probeId && message.probeId !== activeProbeId)) {
@@ -288,6 +340,7 @@ export function mountClassroom(classroom, notify) {
             else candidates.push(message.candidate);
           }
         } else if (message.type === 'media-devices' && message.watchId === watchId) {
+          if (callScreen) return;
           directProbe.setEnabled(message.directProbe === true);
           const selected = cameraSelect.value;
           cameraSelect.replaceChildren(new Option('默认摄像头', ''));
@@ -323,6 +376,7 @@ export function mountClassroom(classroom, notify) {
           if (message.ok && protectionLevel !== 'normal') qualityStatus.textContent = '服务器负载较高，已临时切换为流畅画质';
         } else if (message.type === 'watch-end') {
           if (message.watchId !== watchId) return;
+          if (callScreen) return problem(message.message);
           if (message.failure === 'camera' && source === 'camera') {
             preferredMain = undefined;
             setSource('screen');
@@ -338,6 +392,45 @@ export function mountClassroom(classroom, notify) {
     };
     connection.onclose = () => { if (!disposed && generation === connectionGeneration) { releasePeer(); problem('连接已关闭，请检查网络与权限'); } };
     connection.onerror = () => { if (!disposed && generation === connectionGeneration) problem('连接失败，请检查网络与登录状态'); };
+  }
+  function updateCallScreen() {
+    const track = video.srcObject?.getVideoTracks()[0];
+    const ready = watchMode === 'call-screen' && callRoute === 'direct' &&
+      lastRoute === 'direct' && peer?.connectionState === 'connected' && !!track &&
+      track.readyState === 'live' && !track.muted && video.readyState >= 2 && video.videoWidth > 0;
+    if (ready === callScreenReady) return;
+    callScreenReady = ready;
+    if (!ready) callScreenMain = false;
+    applyLayout();
+  }
+  function updateWatchingForCall() {
+    const mode = callRoute === null ? 'normal' : callRoute === 'direct' && !document.hidden ? 'call-screen' : 'paused';
+    if (disposed || mode === watchMode) return;
+    watchMode = mode;
+    clearTimeout(changeTimer);
+    changeTimer = null;
+    restoreOnFailure = false;
+    if (mode !== 'paused') return connect();
+    connectionGeneration++;
+    socket?.close();
+    socket = null;
+    releasePeer();
+    clearReconnectingFrame();
+    retry.hidden = true;
+    qualityStatus.textContent = '';
+  }
+  function setVideoCallRoute(route) {
+    if (callRoute === route) return;
+    const corner = ['data-small-left', 'data-small-top'];
+    if (callRoute === null) {
+      watchCorner = corner.map(attribute => surface.hasAttribute(attribute));
+      for (const attribute of corner) surface.removeAttribute(attribute);
+    } else if (route === null) {
+      for (const [index, attribute] of corner.entries()) surface.toggleAttribute(attribute, watchCorner[index]);
+    }
+    callRoute = route;
+    updateWatchingForCall();
+    applyLayout();
   }
   document.querySelector('#retry-watch').onclick = connect;
   function changeMedia(){
@@ -529,7 +622,8 @@ export function mountClassroom(classroom, notify) {
         if (peer === currentPeer && !disposed && peer.connectionState==='connected') {
           const route = selectedRoute(stats);
           publishRoute(route);
-          directProbe.observe(route, watchId);
+          if (watchMode === 'call-screen') return;
+          if (!document.hidden) directProbe.observe(route, watchId);
           const inbound = [...stats.values()].find((entry) => entry.type === 'inbound-rtp' && entry.kind === 'video');
           if (inbound && video.videoWidth) {
             const elapsed = lastVideoSample && inbound.timestamp - lastVideoSample.timestamp;
@@ -544,15 +638,16 @@ export function mountClassroom(classroom, notify) {
     } catch {
       if (peer === currentPeer && currentPeer?.connectionState === 'connected') {
         publishRoute('unknown');
-        directProbe.observe('unknown', watchId);
+        if (watchMode === 'normal' && !document.hidden) directProbe.observe('unknown', watchId);
       }
+    } finally {
+      if (!disposed) later(sampleVideo, 2000);
     }
-    if (!disposed) later(sampleVideo, 2000);
   }
   later(sampleVideo, 2000);
   function updateCaptureButton() {
     const picture = mainVideo();
-    captureFrame.disabled = disposed || socket?.readyState !== WebSocket.OPEN ||
+    captureFrame.disabled = disposed || document.hidden || socket?.readyState !== WebSocket.OPEN ||
       peer?.connectionState !== 'connected' || !picture.srcObject || picture.readyState < 2 || !picture.videoWidth;
   }
   function clearReconnectingFrame() {
@@ -560,7 +655,11 @@ export function mountClassroom(classroom, notify) {
     reconnectingFrame.width = reconnectingFrame.height = 0;
   }
   video.addEventListener('loadeddata', clearReconnectingFrame);
-  for (const event of ['loadeddata','playing','emptied','resize']) video.addEventListener(event, updateCaptureButton);
+  const pictureEvents = ['loadeddata','playing','emptied','resize'];
+  for (const event of pictureEvents) {
+    video.addEventListener(event, updateCaptureButton);
+    video.addEventListener(event, updateCallScreen);
+  }
   captureFrame.onclick = async () => {
     updateCaptureButton();
     if (captureFrame.disabled) return;
@@ -568,17 +667,24 @@ export function mountClassroom(classroom, notify) {
     catch { if (!disposed) notify('截图保存失败，请重试', true); }
   };
   const disposeImages = mountImageMessage(classroom.id, {onSent:message => showMessage(message, 'image'), notify});
+  const disposeCall = mountClassroomCall(classroom.id, setVideoCallRoute);
   window.addEventListener('online', networkChanged);
+  document.addEventListener('visibilitychange', updateVisibility);
   navigator.connection?.addEventListener('change', networkChanged);
   connect();
   return () => {
     disposed = true;
     disposeImages();
+    disposeCall();
     video.removeEventListener('loadeddata', clearReconnectingFrame);
-    for (const event of ['loadeddata','playing','emptied','resize']) video.removeEventListener(event, updateCaptureButton);
+    for (const event of pictureEvents) {
+      video.removeEventListener(event, updateCaptureButton);
+      video.removeEventListener(event, updateCallScreen);
+    }
     clearTimeout(changeTimer);
     connectionGeneration++;
     window.removeEventListener('online', networkChanged);
+    document.removeEventListener('visibilitychange', updateVisibility);
     navigator.connection?.removeEventListener('change', networkChanged);
     socket?.close();
     releasePeer();

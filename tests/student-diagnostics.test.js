@@ -27,6 +27,7 @@ test('实际学生端上报版本和诊断，合成休眠恢复后重连，不�
   const {school,origin,application}=await setup(t),admin=await school('health-client','健康测试学校');
   let connections=0;application.server.on('upgrade',()=>{connections++;});
   const classroom=(await admin('/classrooms',{name:'测试班'})).body;
+  assert.equal((await admin(`/classrooms/${classroom.id}/media-sharing`,{camera:false,microphone:false})).status,200);
   const env={...process.env,CLASSROOM_SERVER:origin};delete env.ELECTRON_RUN_AS_NODE;
   const app=await _electron.launch({args:[resolve('.'),`--classroom-data=${resolve('.data/qa','health-client-'+randomUUID())}`,'--background','--use-fake-device-for-media-stream'],env});t.after(()=>app.close());
   await app.firstWindow();

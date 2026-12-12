@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { formatTime, recoveryPeriod } from './layout.js';
 const escape = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const labels = { edit:'修改学校资料', pause:'停用学校', resume:'恢复学校', limits:'资源限额', close:'注销学校', restore:'恢复已注销学校', purge:'永久删除学校', reset:'重置管理员密码', handover:'更换学校管理员' };
+const labels = { edit:'修改学校资料', pause:'停用学校', 'pause-unbind':'停用学校并解绑全部设备', unbind:'解绑全部设备', resume:'恢复学校', limits:'资源限额', close:'注销学校', restore:'恢复已注销学校', purge:'永久删除学校', reset:'重置管理员密码', handover:'更换学校管理员' };
 export function watchLimitField(label, value) {
   return `<label>${label}<input name="maxWatches" type="number" min="1" step="1" max="${Number.MAX_SAFE_INTEGER}" value="${value ?? ''}" ${value === null ? 'disabled' : 'required'}></label>
     <label class="checkbox-label"><input name="unlimited" type="checkbox" ${value === null ? 'checked' : ''}>不限</label>`;
@@ -44,15 +44,15 @@ export async function mountPlatform(route,shell,notify,isCurrent,platform) {
       const schools=entries.filter(s=>s.name.includes(query)||s.region.includes(query));
       document.querySelector('#school-count').textContent=`共 ${schools.length} 所学校`;
       list.innerHTML=schools.map(s=>{
-        const actionButton=(action)=>`<button class="${action==='purge'?'danger':'secondary'} small" data-school="${s.id}" data-operation="${action}">${labels[action]}</button>`;
+        const actionButton=(action)=>`<button class="${['purge','pause-unbind','unbind'].includes(action)?'danger':'secondary'} small" data-school="${s.id}" data-operation="${action}">${labels[action]}</button>`;
         if(history) {
           const deadline=s.closedAt+recoveryPeriod;
           const canRestore=Date.now()<deadline;
           return `<article class="panel"><h2>${escape(s.name)}</h2><p>${escape(s.region)}</p><p>注销时间 ${formatTime(s.closedAt)}<br>${canRestore?'可恢复至':'恢复期已满于'} ${formatTime(deadline)}</p>
-            <div class="actions">${actionButton(canRestore?'restore':'purge')}</div></article>`;
+            <div class="actions">${actionButton('unbind')}${actionButton(canRestore?'restore':'purge')}</div></article>`;
         }
         const paused=s.lifecycle==='paused';
-        const actions=['edit','limits',paused?'resume':'pause','reset','handover',...(paused?['close']:[])];
+        const actions=['edit','limits',...(paused?['resume']:['pause','pause-unbind']),'reset','handover',...(paused?['close']:[])];
         return `<article class="panel"><h2>${escape(s.name)}</h2><p>${escape(s.region)} · ${escape(s.contact)} · ${escape(s.phone)}</p><p>${paused?'已停用':'正常'}</p>
           <p>班级 ${s.classroomCount}/${s.maxClasses} · 在线设备 ${s.onlineDevices}/${s.maxDevices} · 观看 ${s.watches}/${s.maxWatches ?? '不限'}</p>
           <p>学校管理员：${s.administrators.map(a=>escape(`${a.name}（${a.username}）`)).join('、')||'暂无'}</p>
@@ -99,6 +99,7 @@ export async function mountPlatform(route,shell,notify,isCurrent,platform) {
 
 function schoolDialog(school,action,onSaved,notify) {
   const dialog=document.createElement('dialog');
+  const unbinding = action === 'pause-unbind' || action === 'unbind';
   let fields='';
   if(action==='edit') fields=input('name','学校名称',school.name)+input('region','所在地区',school.region)+input('contact','联系人',school.contact)+input('phone','联系电话',school.phone,'tel');
   if(action==='limits') fields='<p>降低限额将立即结束超额观看或断开超额在线设备；设备绑定保留。班级超限时限制新增，不删除已有班级。</p>'+input('maxClasses','班级数量上限',school.maxClasses,'number','min="1" max="5000"')+input('maxDevices','在线设备上限',school.maxDevices,'number','min="1" max="5000"')+watchLimitField('同时观看上限',school.maxWatches);
@@ -106,16 +107,40 @@ function schoolDialog(school,action,onSaved,notify) {
   if(action==='handover') fields=input('username','新管理员账号（邮箱或用户名）','','text','minlength="3" maxlength="254"')+input('name','新管理员姓名','','text','minlength="2" maxlength="40"')+'<p>交接链接24小时有效。新管理员设置密码后，原管理员立即失去管理权限并退出登录。</p>';
   if(action==='close') fields='<p>注销将暂停学校服务，保留30天。期满后仍需再次确认，才会永久删除数据。</p>';
   if(action==='purge') fields='<p>将永久删除该校账号、班级、设备绑定和消息。此操作无法在网页中撤销。</p>';
+  if(action==='pause') fields='<p>停用期间会断开在线设备，设备绑定和待审批申请会保留。</p>';
+  if(unbinding) fields=`<p data-unbind-counts role="status"></p><p>确认后将断开在线设备，作废全部旧绑定并取消待审批的设备申请。${action==='unbind'?'学校仍处于注销状态。':''}恢复学校后，设备须重新申请接入。班级、老师账号和班级授权会保留。</p>`;
   const sensitive=['reset','handover','close','purge'].includes(action);
   if(sensitive) fields+=input('confirmName','输入完整学校名称确认','','text','autocomplete="off"')+input('adminPassword','你的平台管理员密码','','password','autocomplete="current-password" maxlength="128"');
   if(['reset','handover'].includes(action))fields+='<label><input name="verified" type="checkbox" required>已通过学校联系人核实身份与交接授权</label>';
-  dialog.innerHTML=`<form><h2>${labels[action]}：${escape(school.name)}</h2>${fields}<label>操作原因${['reset','handover'].includes(action)?'及身份核实依据':''}<textarea name="reason" required minlength="5" maxlength="500"></textarea></label><p role="alert"></p><div class="actions"><button>确认${labels[action]}</button><button type="button" class="secondary" data-cancel>取消</button></div></form>`;
+  dialog.innerHTML=`<form><h2>${labels[action]}：${escape(school.name)}</h2>${fields}<label>操作原因${['reset','handover'].includes(action)?'及身份核实依据':''}<textarea name="reason" required minlength="5" maxlength="500"></textarea></label><p role="alert"></p><div class="actions"><button ${unbinding?'class="danger" disabled':''}>确认${labels[action]}</button><button type="button" class="secondary" data-cancel>取消</button></div></form>`;
+  const form=dialog.querySelector('form');
+  const button=form.querySelector('button');
+  const alert=form.querySelector('[role=alert]');
+  const counts=form.querySelector('[data-unbind-counts]');
+  let confirmedCounts;
+  async function loadCounts() {
+    confirmedCounts=undefined;
+    button.disabled=true;
+    counts.textContent='正在读取受影响数量…';
+    try {
+      confirmedCounts=await api(`/platform/schools/${school.id}/unbind-preview${action==='unbind'?'?action=unbind':''}`);
+      counts.textContent=`已绑定设备 ${confirmedCounts.boundDevices} 台 · 待审批设备申请 ${confirmedCounts.pendingApplications} 条`;
+    } catch(e) {
+      counts.textContent='暂时无法获取受影响数量，请关闭后重新打开。';
+      alert.textContent=e.message;
+    } finally {
+      button.disabled=!confirmedCounts;
+    }
+  }
   const close=()=>{dialog.querySelector('form')?.reset();dialog.close();dialog.remove();};
-  const watchLimit = action==='limits' ? bindWatchLimit(dialog.querySelector('form')) : null;
+  const watchLimit = action==='limits' ? bindWatchLimit(form) : null;
   dialog.oncancel=event=>{event.preventDefault();close();};
   dialog.querySelector('[data-cancel]').onclick=close;
-  dialog.querySelector('form').onsubmit=async event=>{
-    event.preventDefault(); const form=event.target, button=form.querySelector('button');button.disabled=true;
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(button.disabled) return;
+    button.disabled=true;
+    alert.textContent='';
     try {
       const values=Object.fromEntries(new FormData(form));
       if (watchLimit) {
@@ -125,12 +150,16 @@ function schoolDialog(school,action,onSaved,notify) {
         delete values.unlimited;
       }
       const account=['reset','handover'].includes(action);
-      const result=await api(`/platform/schools/${school.id}/${account?'account-link':'manage'}`,{...values,action,purpose:action,verified:form.elements.verified?.checked});
+      const result=await api(`/platform/schools/${school.id}/${account?'account-link':'manage'}`,{...values,action,purpose:action,verified:form.elements.verified?.checked,confirmedCounts});
       form.reset(); await onSaved();
       if(account){dialog.innerHTML='<h2>一次性链接已生成</h2><p>仅交给已核实身份的学校管理员，不要公开分享。</p><label>链接<input id="account-link-result" readonly></label><p id="account-link-expiry"></p><button id="account-link-close">关闭</button>';dialog.querySelector('input').value=result.url;dialog.querySelector('#account-link-expiry').textContent='有效期至 '+new Date(result.expiresAt).toLocaleString('zh-CN');dialog.querySelector('button').onclick=close;}
       else {close();notify('操作已保存');}
-    }catch(e){form.querySelector('[role=alert]').textContent=e.message; if(form.elements.adminPassword)form.elements.adminPassword.value='';}
-    finally{button.disabled=false;}
+    }catch(e){
+      alert.textContent=e.message;
+      if(unbinding && e.status===409) await loadCounts();
+      if(form.elements.adminPassword)form.elements.adminPassword.value='';
+    }finally{button.disabled=unbinding && !confirmedCounts;}
   };
   document.body.append(dialog);dialog.showModal();
+  if(unbinding) void loadCounts();
 }

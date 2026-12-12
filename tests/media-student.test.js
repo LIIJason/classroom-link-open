@@ -15,10 +15,19 @@ async function until(operation, timeout = 20_000) {
   throw new Error('等待媒体状态超时');
 }
 
-test('独立音轨、麦克风切换保持画面、摄像头切换与管理员退出', { skip: process.env.RUN_STUDENT_TEST !== '1', timeout: 100_000 }, async (t) => {
+function setPageHidden(page, hidden) {
+  return page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', {value, configurable:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+test('独立音轨、后台暂停和恢复视频、媒体切换与管理员退出', { skip: process.env.RUN_STUDENT_TEST !== '1', timeout: 100_000 }, async (t) => {
   const { school, origin } = await setup(t);
   const admin = await school('media-admin');
   const classroom = (await admin('/classrooms', { name: '媒体测试班' })).body;
+  const endpoint = `/classrooms/${classroom.id}/media-sharing`;
+  assert.equal((await admin(endpoint, {camera:false,microphone:false})).status, 200);
   const env = { ...process.env, CLASSROOM_SERVER: origin };
   delete env.ELECTRON_RUN_AS_NODE;
   const profile=resolve('.data',`media-test-${randomUUID()}`);
@@ -62,7 +71,8 @@ test('独立音轨、麦克风切换保持画面、摄像头切换与管理员�
   assert.equal(await control.locator('#admin-actions').isHidden(), true);
   await control.getByLabel('学校管理员密码', { exact: true }).fill('school-test-password');
   await control.getByRole('button', { name: '验证管理员身份', exact: true }).click();
-  await control.getByRole('button', { name: '保存媒体权限', exact: true }).waitFor();
+  await control.getByRole('button', { name: '授权退出学生端', exact: true }).waitFor();
+  assert.equal(await control.locator('#admin-settings input[type=checkbox]').count(), 0);
   await electron.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows().find((item) => item.webContents.getURL().endsWith('/student/index.html'));
     window.show();
@@ -75,11 +85,15 @@ test('独立音轨、麦克风切换保持画面、摄像头切换与管理员�
   assert.equal(await control.evaluate(async () => { try { await window.student.command('request-exit'); return false; } catch { return true; } }), true);
   assert.equal(await control.evaluate(async () => { try { await navigator.mediaDevices.getUserMedia({ audio: true }); return false; } catch { return true; } }), true);
   const authorize = (action, username = 'media-admin') => control.evaluate(async ({ action, username }) => {
-    try { await window.student.command('admin', { action, username, password: 'school-test-password', microphone: true, camera: true }); return true; }
+    try { await window.student.command('admin', { action, username, password: 'school-test-password' }); return true; }
     catch { return false; }
   }, { action, username });
-  assert.equal(await authorize('permissions'), true);
-  await until(async () => (await admin('/devices')).body.devices.some((item) => item.id === pending.id && item.online));
+  assert.equal(await authorize('permissions'), false);
+  assert.equal((await admin(endpoint, {camera:true,microphone:true})).status, 200);
+  await until(() => control.evaluate(async () => {
+    const permissions = await window.student.command('media-permissions');
+    return permissions.camera && permissions.microphone;
+  }));
   // 两个逻辑摄像头映射到 Chromium 测试摄像头。没有访问物理镜头或麦克风。
   await control.evaluate(() => {
     const OriginalPeer = window.RTCPeerConnection;
@@ -119,6 +133,7 @@ test('独立音轨、麦克风切换保持画面、摄像头切换与管理员�
   await context.addCookies([{ name: 'classroom_session', value: admin.cookie.slice('classroom_session='.length), url: origin, httpOnly: true, sameSite: 'Strict' }]);
   const page = await context.newPage();
   await page.goto(`${origin}/#classroom/${classroom.id}`);
+  await page.locator('#watch-settings summary').click();
   await page.waitForFunction(() => document.querySelector('#screen-video')?.videoWidth > 0);
   await page.locator('#route[data-route=direct]').waitFor();
   await control.evaluate(()=>window.failCamera=true);
@@ -164,7 +179,13 @@ test('独立音轨、麦克风切换保持画面、摄像头切换与管理员�
   assert.equal(await page.locator('#remote-system-audio').evaluate((audio) => audio.srcObject), null);
   assert.deepEqual(await control.evaluate(() => window.testCameraSelections), ['test-camera-b']);
   const secondViewer = await context.newPage();
+  await secondViewer.addInitScript(() => Object.defineProperty(document, 'hidden', {value:true, configurable:true}));
   await secondViewer.goto(`${origin}/#classroom/${classroom.id}`);
+  await secondViewer.locator('#watch-settings summary').click();
+  await until(() => control.evaluate(() => window.qualityPeers.some(peer => peer.connectionState === 'connected' &&
+    peer.getSenders().some(sender => sender.track?.kind === 'video' && sender.getParameters().encodings[0]?.active === false))));
+  assert.equal(await secondViewer.locator('#screen-video').evaluate(video => video.videoWidth), 0);
+  await setPageHidden(secondViewer, false);
   await secondViewer.waitForFunction(() => document.querySelector('#screen-video')?.videoWidth > 0);
   assert.equal(await page.locator('#remote-microphone-audio').evaluate((audio) => audio.srcObject.getAudioTracks().length), 1);
   await secondViewer.getByRole('button',{name:'摄像头',exact:true}).click();
@@ -185,7 +206,86 @@ test('独立音轨、麦克风切换保持画面、摄像头切换与管理员�
   assert.ok(senderParameters.every((parameters) => parameters.encodings[0].maxFramerate === 30 && parameters.degradationPreference === 'maintain-framerate'));
   assert.deepEqual(await page.evaluate(() => ({ video: document.querySelector('#screen-video').srcObject.id, microphone: document.querySelector('#remote-microphone-audio').srcObject.id })), tracksBeforeQuality);
   await page.getByText(/实际画面：\d+×\d+ · \d+ 帧\/秒/).waitFor();
+  const outbound = () => control.evaluate(async () => {
+    const results = {};
+    for (const peer of window.qualityPeers.filter(peer => peer.connectionState === 'connected')) {
+      const sender = peer.getSenders().find(item => item.track?.kind === 'video');
+      const encoding = sender.getParameters().encodings[0];
+      const audioActive = peer.getSenders().filter(item => item.track?.kind === 'audio')
+        .flatMap(item => item.getParameters().encodings.map(encoding => encoding.active));
+      const totals = { active: encoding.active, audioActive, video: 0, audio: 0 };
+      for (const stat of (await peer.getStats()).values()) {
+        if (stat.type === 'outbound-rtp') totals[stat.kind] += stat.bytesSent;
+      }
+      results[encoding.maxBitrate] = totals;
+    }
+    return results;
+  });
+  const initial = await outbound();
+  assert.ok(initial[650000].video > 0 && initial[650000].audio > 0 && initial[3500000].video > 0);
+  await setPageHidden(page, true);
+  await until(async () => (await outbound())[650000]?.active === false);
+  await page.getByLabel('画质', { exact: true }).selectOption('standard');
+  await page.getByText('已应用：标准 · 目标 30 帧/秒', { exact: true }).waitFor();
+  assert.equal((await outbound())[1800000].active, false);
+  await page.getByLabel('画质', { exact: true }).selectOption('smooth');
+  await page.getByText('已应用：流畅 · 目标 30 帧/秒', { exact: true }).waitFor();
+  const paused = await outbound();
+  await until(async () => {
+    const current = await outbound();
+    return current[650000]?.audio > paused[650000].audio && current[3500000]?.video > paused[3500000].video;
+  });
+  const later = await outbound();
+  assert.equal(later[650000].active, false);
+  assert.equal(later[650000].video, paused[650000].video);
+  assert.equal(later[3500000].active, true);
+  await setPageHidden(page, false);
+  await until(async () => {
+    const current = (await outbound())[650000];
+    return current?.active && current.video > later[650000].video;
+  });
+  assert.deepEqual(await page.evaluate(() => ({ video: document.querySelector('#screen-video').srcObject.id, microphone: document.querySelector('#remote-microphone-audio').srcObject.id })), tracksBeforeQuality);
   assert.deepEqual(await control.evaluate(() => window.testCameraSelections), ['test-camera-b']);
+
+  await page.getByLabel('接收系统声音', { exact: true }).check();
+  await page.waitForFunction(() => document.querySelector('#remote-system-audio').srcObject &&
+    document.querySelector('#remote-microphone-audio').srcObject);
+  const relayWatch = await page.locator('#screen-video').evaluate(video => video.srcObject.id);
+  await page.evaluate(() => {
+    const getStats = RTCPeerConnection.prototype.getStats;
+    window.simulateRelay = true;
+    RTCPeerConnection.prototype.getStats = async function (...args) {
+      const stats = await getStats.apply(this, args);
+      if (!window.simulateRelay) return stats;
+      const routed = new Map(stats);
+      for (const transport of stats.values()) {
+        const pair = stats.get(transport.selectedCandidatePairId);
+        const candidate = stats.get(pair?.localCandidateId);
+        if (candidate) routed.set(candidate.id, {...candidate, candidateType:'relay'});
+      }
+      return routed;
+    };
+  });
+  await page.locator('#route[data-route=relay]').waitFor();
+  await setPageHidden(page, true);
+  await until(async () => {
+    const current = (await outbound())[650000];
+    return current && !current.active && current.audioActive.length === 2 && current.audioActive.every(active => !active);
+  });
+  const quiet = await outbound();
+  await until(async () => (await outbound())[3500000]?.video > quiet[3500000].video);
+  const stillQuiet = await outbound();
+  assert.equal(stillQuiet[650000].video, quiet[650000].video);
+  assert.equal(stillQuiet[650000].audio, quiet[650000].audio);
+  await setPageHidden(page, false);
+  await until(async () => {
+    const current = (await outbound())[650000];
+    return current?.active && current.audioActive.every(Boolean) &&
+      current.video > stillQuiet[650000].video && current.audio > stillQuiet[650000].audio;
+  });
+  assert.equal(await page.locator('#screen-video').evaluate(video=>video.srcObject.id), relayWatch);
+  await page.evaluate(() => { window.simulateRelay = false; });
+  await page.getByLabel('接收系统声音', { exact: true }).uncheck();
   await listenToMicrophone.uncheck();
   await microphoneSource.waitFor({state:'hidden'});
   await listenToMicrophone.check();
@@ -195,6 +295,29 @@ test('独立音轨、麦克风切换保持画面、摄像头切换与管理员�
   await waitForSharingTooltip('共享中：麦克风、摄像头 · 1 人');
   assert.equal(await secondViewer.locator('#screen-video').evaluate((video) => video.videoWidth > 0), true);
   assert.equal(await control.evaluate(() => window.testMediaStreams.some((stream) => stream.getTracks().some((track) => track.readyState === 'live'))), true);
+  const management = await context.newPage();
+  await management.goto(origin);
+  const setSharing = async (label, value) => {
+    await management.getByText('更多 ⋯', {exact:true}).click();
+    await management.getByRole('button', {name:'媒体共享',exact:true}).click();
+    await management.getByRole('combobox', {name:label,exact:true}).selectOption(value);
+    await management.getByRole('button', {name:'保存共享设置',exact:true}).click();
+    await management.getByRole('dialog').waitFor({state:'hidden'});
+  };
+  await setSharing('教室麦克风', '0');
+  await until(() => control.evaluate(() => window.testMediaStreams.every((stream) => stream.getTracks().every((track) => track.readyState === 'ended'))));
+  assert.deepEqual(await control.evaluate(() => window.student.command('media-permissions')), {camera:true,microphone:false});
+  await secondViewer.reload();
+  await secondViewer.locator('#watch-settings summary').click();
+  await setPageHidden(secondViewer, false);
+  await secondViewer.waitForFunction(() => document.querySelector('#screen-video')?.videoWidth > 0);
+  await secondViewer.getByLabel('接收系统声音',{exact:true}).uncheck();
+  await secondViewer.getByRole('button',{name:'摄像头',exact:true}).click();
+  await secondViewer.waitForFunction(() => document.querySelector('#camera-mode')?.getAttribute('aria-pressed') === 'true' && document.querySelector('#screen-video')?.videoWidth > 0);
+  await waitForSharingTooltip('共享中：摄像头 · 1 人');
+  await setSharing('教室摄像头', '0');
+  await until(() => control.evaluate(() => window.testMediaStreams.every((stream) => stream.getTracks().every((track) => track.readyState === 'ended'))));
+  assert.deepEqual(await control.evaluate(() => window.student.command('media-permissions')), {camera:false,microphone:false});
   await secondViewer.close();
   await until(() => control.evaluate(() => window.testMediaStreams.every((stream) => stream.getTracks().every((track) => track.readyState === 'ended'))));
   await waitForSharingTooltip('教室连接学生端 · '+await electron.evaluate(({app})=>app.getVersion()));

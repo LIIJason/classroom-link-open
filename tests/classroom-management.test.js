@@ -84,13 +84,43 @@ test('停用终止观看并阻止新通知和设备申请，删除恢复不恢�
 test('浏览器从更多菜单重命名、删除未使用班级并在回收入口恢复', async (t) => {
   const { school, origin } = await setup(t);
   const admin = await school('browser-admin');
-  await admin('/classrooms', { name: '误建班级' });
+  const classroom = (await admin('/classrooms', { name: '误建班级' })).body;
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   await context.addCookies([{ name: 'classroom_session', value: admin.cookie.slice('classroom_session='.length), url: origin, httpOnly: true, sameSite: 'Strict' }]);
   const page = await context.newPage();
   await page.goto(origin);
+  async function openMediaSharing() {
+    await page.getByText('更多 ⋯', { exact: true }).click();
+    await page.getByRole('button', { name: '媒体共享', exact: true }).click();
+    return page.getByRole('dialog');
+  }
+  let media = await openMediaSharing();
+  for (const source of ['教室摄像头', '教室麦克风']) {
+    const select = media.getByLabel(source, { exact: true });
+    assert.deepEqual(await select.locator('option').allTextContents(), ['开', '关']);
+    assert.equal(await select.inputValue(), '1');
+  }
+  assert.equal(await media.getByRole('checkbox').isChecked(), false);
+  await media.getByLabel('教室麦克风', { exact: true }).selectOption('0');
+  await media.getByRole('button', { name: '保存共享设置' }).click();
+  await media.waitFor({ state: 'detached' });
+  await page.reload();
+  media = await openMediaSharing();
+  assert.equal(await media.getByLabel('教室摄像头', { exact: true }).inputValue(), '1');
+  assert.equal(await media.getByLabel('教室麦克风', { exact: true }).inputValue(), '0');
+  await media.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal((await admin(`/classrooms/${classroom.id}/media-sharing`, { camera: null })).status, 200);
+  await page.reload();
+  media = await openMediaSharing();
+  assert.equal(await media.getByLabel('教室摄像头', { exact: true }).inputValue(), '1');
+  await media.getByLabel('教室麦克风', { exact: true }).selectOption('1');
+  await media.getByRole('button', { name: '保存共享设置' }).click();
+  await media.waitFor({ state: 'detached' });
+  const { shareCamera, shareMicrophone } = (await admin('/classrooms')).body.classrooms[0];
+  assert.deepEqual([shareCamera, shareMicrophone], [null, 1]);
+  await page.reload();
   await page.getByText('更多 ⋯', { exact: true }).click();
   await page.getByRole('button', { name: '重命名', exact: true }).click();
   await page.getByRole('dialog').getByLabel('班级名称').fill('更名班级');

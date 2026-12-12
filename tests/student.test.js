@@ -122,6 +122,7 @@ test('实际学生端绑定、'+(synthetic?'合成画面和声音':'Windows画�
     await page.evaluate(() => { window.testRelayPeer = null; window.testRejectProbe = false; });
   }
   await page.goto(`${origin}/#classroom/${classroom.id}`);
+  await page.locator('#watch-settings summary').click();
   await page.waitForFunction(() => {
     const video = document.querySelector('#screen-video');
     return video?.readyState >= 2 && video.videoWidth > 0;

@@ -77,6 +77,9 @@ export function openDatabase(path) {
   if (!classroomColumns.has('status')) database.exec("ALTER TABLE classrooms ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','deleted'))");
   if (!classroomColumns.has('deleted_at')) database.exec('ALTER TABLE classrooms ADD COLUMN deleted_at INTEGER');
   if (!classroomColumns.has('deleted_name')) database.exec('ALTER TABLE classrooms ADD COLUMN deleted_name TEXT');
+  if (!classroomColumns.has('share_camera')) database.exec('ALTER TABLE classrooms ADD COLUMN share_camera INTEGER CHECK(share_camera IN (0,1))');
+  if (!classroomColumns.has('share_microphone')) database.exec('ALTER TABLE classrooms ADD COLUMN share_microphone INTEGER CHECK(share_microphone IN (0,1))');
+  if (!classroomColumns.has('allow_calls')) database.exec('ALTER TABLE classrooms ADD COLUMN allow_calls INTEGER NOT NULL DEFAULT 0 CHECK(allow_calls IN (0,1))');
   const schoolColumns = new Set(database.prepare('PRAGMA table_info(schools)').all().map(column => column.name));
   for (const [name, definition] of Object.entries({ lifecycle: "TEXT NOT NULL DEFAULT 'active' CHECK(lifecycle IN ('active','paused','closed'))", closed_at: 'INTEGER', max_classes: 'INTEGER NOT NULL DEFAULT 100', max_devices: 'INTEGER NOT NULL DEFAULT 100', max_watches: 'INTEGER NOT NULL DEFAULT 10' })) {
     if (!schoolColumns.has(name)) database.exec(`ALTER TABLE schools ADD COLUMN ${name} ${definition}`);

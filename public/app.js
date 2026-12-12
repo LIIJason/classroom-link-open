@@ -341,6 +341,49 @@ async function render() {
   showClasses(shell,classrooms,user,deleted?.classrooms.length);
 }
 
+function classroomMediaDialog(button) {
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-labelledby', 'classroom-media-title');
+  const setting = (name, label) => `<label><span id="share-${name}-label">${label}</span><select name="${name}" aria-labelledby="share-${name}-label">
+    <option value="1">开</option><option value="0">关</option>
+  </select></label>`;
+  dialog.innerHTML = `<form><h2 id="classroom-media-title">${escapeHTML(button.dataset.name)} · 媒体共享</h2>
+    <p>关闭共享会停止该来源正在进行的采集。设备仍需获得 Windows 的访问许可。</p>
+    ${setting('camera', '教室摄像头')}${setting('microphone', '教室麦克风')}
+    <label class="checkbox-label"><input type="checkbox" name="allowCalls">允许本校管理员和获授权老师发起通话，由教室自动接通</label>
+    <p>语音通话需要开启麦克风共享，视频通话还需要开启摄像头共享。请在启用前告知教室现场人员。</p>
+    <p role="alert"></p><div class="actions"><button>保存共享设置</button><button type="button" class="secondary">取消</button></div></form>`;
+  const form = dialog.querySelector('form');
+  const sources = ['camera', 'microphone'];
+  // For existing classrooms, an inherited setting leaves the source allowed at the classroom level.
+  const initial = Object.fromEntries(sources.map(name => [name, button.dataset[name] === '0' ? '0' : '1']));
+  for (const name of sources) form.elements[name].value = initial[name];
+  form.elements.allowCalls.checked = button.dataset.allowCalls === 'true';
+  dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const changes = {};
+    if (form.elements.allowCalls.checked !== (button.dataset.allowCalls === 'true')) changes.allowCalls = form.elements.allowCalls.checked;
+    for (const name of sources) {
+      const value = form.elements[name].value;
+      if (value !== initial[name]) changes[name] = value === '1';
+    }
+    const submit = form.querySelector('button');
+    submit.disabled = true;
+    try {
+      if (Object.keys(changes).length) await api(`/classrooms/${button.dataset.id}/media-sharing`, changes);
+      dialog.close();
+      await render();
+      notify('媒体共享设置已保存');
+    } catch (error) { dialog.querySelector('[role="alert"]').textContent = error.message; }
+    finally { submit.disabled = false; }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 async function classroomDialog(button, action) {
   const id = button.dataset.id;
   const affected = action === 'delete' ? await api(`/classrooms/${id}/impact`) : null;
@@ -458,6 +501,7 @@ root.addEventListener('click', (event) => {
         break;
       }
       case 'rename-classroom': await classroomDialog(button, 'rename'); break;
+      case 'classroom-media': classroomMediaDialog(button); break;
       case 'restore-classroom': await classroomDialog(button, 'restore'); break;
       case 'delete-classroom': await classroomDialog(button, 'delete'); break;
       case 'pause-classroom':

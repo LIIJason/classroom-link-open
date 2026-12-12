@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; media-src blob:; connect-src 'none'">
+  <title>教室视频通话</title>
+  <link rel="stylesheet" href="./call.css">
+  <script type="module" src="./call.js"></script>
+</head>
+<body>
+  <video id="teacher-video" aria-label="通话对方画面" autoplay playsinline muted disablepictureinpicture></video>
+  <audio id="teacher-audio" autoplay hidden></audio>
+</body>
+</html>

@@ -43,6 +43,12 @@ export function platformRoutes(db, hub, options) {
       db.prepare(`DELETE FROM ${table} WHERE user_id IN (SELECT id FROM users WHERE school_id=?)`).run(id);
     }
   }
+  function deviceCounts(schoolId) {
+    return { ...db.prepare(`SELECT COUNT(*) FILTER (WHERE d.status='approved') AS boundDevices,
+      COUNT(*) FILTER (WHERE d.status='pending') AS pendingApplications
+      FROM devices d JOIN classrooms c ON c.id=d.classroom_id
+      WHERE c.school_id=? AND d.status IN ('approved','pending')`).get(schoolId) };
+  }
 
   router.get('/platform/schools', (request, response) => {
     requireRole(request, 'platform_admin');
@@ -53,16 +59,25 @@ export function platformRoutes(db, hub, options) {
     });
     response.json({ schools });
   });
+  router.get('/platform/schools/:id/unbind-preview', (request, response) => {
+    requireRole(request, 'platform_admin');
+    const school = schoolById(request.params.id);
+    const lifecycle = request.query.action === 'unbind' ? 'closed' : 'active';
+    if (school.status !== 'approved' || school.lifecycle !== lifecycle) throw new HttpError(409, '学校状态已变化，请刷新');
+    response.set('Cache-Control', 'no-store').json(deviceCounts(school.id));
+  });
   router.post('/platform/schools/:id/manage', async (request, response) => {
     const actor = requireRole(request, 'platform_admin');
     let school = schoolById(request.params.id);
     const { action } = request.body;
-    if (!['edit','pause','resume','limits','close','restore','purge'].includes(action)) throw new HttpError(400, '无效学校操作');
+    if (!['edit','pause','pause-unbind','unbind','resume','limits','close','restore','purge'].includes(action)) throw new HttpError(400, '无效学校操作');
     let reason = text(request.body.reason, '操作原因', 5, 500);
     if (['close','purge'].includes(action)) reason = await sensitive(request, school);
-    school = schoolById(school.id); // Recheck after password derivation.
-    if (school.status !== 'approved') throw new HttpError(409, '请先审批学校，学校申请不能执行此管理操作');
+    const pausing = action === 'pause' || action === 'pause-unbind';
+    const revokeAccess = pausing || action === 'close' || action === 'purge';
     transaction(db, () => {
+      school = schoolById(school.id);
+      if (school.status !== 'approved') throw new HttpError(409, '请先审批学校，学校申请不能执行此管理操作');
       if (action === 'edit') {
         if (school.lifecycle === 'closed') throw new HttpError(409, '已注销学校不可修改资料');
         const values = { name: text(request.body.name,'学校名称',2,100), region: text(request.body.region,'所在地区',2,100), contact: text(request.body.contact,'联系人',2,40), phone: text(request.body.phone,'电话',7,32) };
@@ -76,10 +91,26 @@ export function platformRoutes(db, hub, options) {
         db.prepare('UPDATE schools SET max_classes=?,max_devices=?,max_watches=? WHERE id=?').run(maxClasses,maxDevices,maxWatches??-1,school.id);
         recordAudit(db, actor, school, action, { reason, maxClasses,maxDevices,maxWatches });
       } else {
-        if (action === 'pause' && school.lifecycle !== 'active' || action === 'resume' && school.lifecycle !== 'paused' || action === 'close' && school.lifecycle !== 'paused') throw new HttpError(409, '学校状态已变化，请刷新；注销前必须先停用');
+        if (pausing && school.lifecycle !== 'active' || action === 'resume' && school.lifecycle !== 'paused' || action === 'close' && school.lifecycle !== 'paused') throw new HttpError(409, '学校状态已变化，请刷新；注销前必须先停用');
         if (action === 'restore' && (school.lifecycle !== 'closed' || school.closed_at <= Date.now() - 30*86400000)) throw new HttpError(409, '学校不在30天恢复期内');
         if (action === 'purge' && (school.lifecycle !== 'closed' || school.closed_at > Date.now() - 30*86400000)) throw new HttpError(409, '注销保留期未满30天，暂不能永久删除');
-        if (['pause','close','purge'].includes(action)) revokeSchool(school.id);
+        const detail = { reason };
+        if (action === 'pause-unbind' || action === 'unbind') {
+          if (action === 'unbind' && school.lifecycle !== 'closed') throw new HttpError(409, '学校状态已变化，请刷新');
+          const counts = deviceCounts(school.id);
+          const confirmed = request.body.confirmedCounts;
+          if (confirmed?.boundDevices !== counts.boundDevices || confirmed?.pendingApplications !== counts.pendingApplications) {
+            throw new HttpError(409, '受影响数量已变化或尚未确认，请核对后再次确认');
+          }
+          db.prepare(`UPDATE devices SET status=CASE status WHEN 'approved' THEN 'replaced' ELSE 'rejected' END
+            WHERE classroom_id IN (SELECT id FROM classrooms WHERE school_id=?) AND status IN ('approved','pending')`).run(school.id);
+          Object.assign(detail, counts);
+        }
+        if (action === 'restore' || action === 'unbind') {
+          // Expire short-lived authorizations issued while closed.
+          db.prepare('DELETE FROM device_admin_sessions WHERE user_id IN (SELECT id FROM users WHERE school_id=?)').run(school.id);
+        }
+        if (revokeAccess) revokeSchool(school.id);
         if (action === 'purge') {
           db.prepare('DELETE FROM messages WHERE classroom_id IN (SELECT id FROM classrooms WHERE school_id=?)').run(school.id);
           db.prepare('DELETE FROM grants WHERE user_id IN (SELECT id FROM users WHERE school_id=?) OR classroom_id IN (SELECT id FROM classrooms WHERE school_id=?)').run(school.id,school.id);
@@ -87,14 +118,14 @@ export function platformRoutes(db, hub, options) {
           db.prepare('DELETE FROM classrooms WHERE school_id=?').run(school.id);
           db.prepare('DELETE FROM users WHERE school_id=?').run(school.id);
           db.prepare('DELETE FROM schools WHERE id=?').run(school.id);
-        } else {
+        } else if (action !== 'unbind') {
           const lifecycle = action === 'resume' ? 'active' : action === 'close' ? 'closed' : 'paused';
           db.prepare('UPDATE schools SET lifecycle=?,closed_at=? WHERE id=?').run(lifecycle, action === 'close' ? Date.now() : null, school.id);
         }
-        recordAudit(db, actor, school, action, { reason });
+        recordAudit(db, actor, school, action, detail);
       }
     });
-    if (['pause','close','purge'].includes(action)) hub.invalidateSchool(school.id);
+    if (revokeAccess || action === 'unbind') hub.invalidateSchool(school.id);
     if (action === 'limits') hub.enforceSchoolLimits(school.id);
     response.json({ ok: true });
   });

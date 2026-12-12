@@ -27,6 +27,29 @@ export function classroomRoutes(database, hub) {
     if (classroom.status === 'deleted') throw new HttpError(409, '班级已删除');
     response.json({ name: classroom.name, ...impact(classroom.id) });
   });
+  router.post('/classrooms/:id/media-sharing', (request, response) => {
+    const classroom = owned(request);
+    if (classroom.status === 'deleted') throw new HttpError(409, '班级已删除，请先恢复');
+    const { camera, microphone, allowCalls } = request.body;
+    const changes = [camera, microphone].filter(value => value !== undefined);
+    if ((!changes.length && allowCalls === undefined) || !changes.every(value => value === null || typeof value === 'boolean') ||
+        (allowCalls !== undefined && typeof allowCalls !== 'boolean')) {
+      throw new HttpError(400, '无效媒体共享设置');
+    }
+    const setting = (value, previous) => value === undefined ? previous : value === null ? null : Number(value);
+    const shareCamera = setting(camera, classroom.share_camera);
+    const shareMicrophone = setting(microphone, classroom.share_microphone);
+    const calls = setting(allowCalls, classroom.allow_calls);
+    if (shareCamera !== classroom.share_camera || shareMicrophone !== classroom.share_microphone || calls !== classroom.allow_calls) {
+      database.prepare('UPDATE classrooms SET share_camera = ?, share_microphone = ?, allow_calls = ? WHERE id = ?').run(shareCamera, shareMicrophone, calls, classroom.id);
+      hub.updateClassroomMedia(classroom.id, {
+        camera: shareCamera !== 1 && shareCamera !== classroom.share_camera,
+        microphone: shareMicrophone !== 1 && shareMicrophone !== classroom.share_microphone,
+        calls: calls === 0 && calls !== classroom.allow_calls,
+      });
+    }
+    response.json({ ok: true });
+  });
   router.post('/classrooms/:id/manage', (request, response) => {
     const classroom = owned(request);
     const { action } = request.body;

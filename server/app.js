@@ -79,7 +79,7 @@ export async function createApplication(options = {}) {
     }
     let key = request.user ? `user:${request.user.id}` : `ip:${request.ip}`;
     if (request.headers.authorization) {
-      try { key = `device:${authenticatedDevice(database, request).id}`; } catch { /* 无效设备凭据使用来源地址限流。 */ }
+      try { key = `device:${authenticatedDevice(database, request, { allowClosed: true }).id}`; } catch { /* 无效设备凭据使用来源地址限流。 */ }
     }
     if (request.path === '/devices/admin-authorize') key = `admin-authorization:${key}`;
     if (request.path.startsWith('/platform/') && request.method === 'POST') {
@@ -203,8 +203,8 @@ export async function createApplication(options = {}) {
   });
   app.get('/api/classrooms', (request, response) => {
     const user = requireRole(request, 'school_admin', 'teacher');
-    const adminFields=user.role==='school_admin'?`,d.name AS deviceName,
-      (SELECT json_extract(report_json,'$.version') FROM device_reports WHERE device_id=d.id) AS version,
+    const adminFields=user.role==='school_admin'?`,d.name AS deviceName, c.share_camera AS shareCamera, c.share_microphone AS shareMicrophone,
+      c.allow_calls AS allowCalls, (SELECT json_extract(report_json,'$.version') FROM device_reports WHERE device_id=d.id) AS version,
       (SELECT COUNT(*) FROM grants g JOIN users u ON u.id=g.user_id WHERE g.classroom_id=c.id AND u.active=1 AND u.role='teacher') AS teacherCount`:'';
     const classrooms = database.prepare(`SELECT c.id, c.name, c.status, d.id AS deviceId ${adminFields} FROM classrooms c
       LEFT JOIN devices d ON d.classroom_id = c.id AND d.status = 'approved'
@@ -217,7 +217,7 @@ export async function createApplication(options = {}) {
     const id = randomUUID();
     const name = text(request.body.name, '班级名称', 1, 60);
     assertClassCapacity(database,user.schoolId);
-    database.prepare('INSERT INTO classrooms (id, school_id, name, created_at) VALUES (?, ?, ?, ?)').run(id, user.schoolId, name, Date.now());
+    database.prepare('INSERT INTO classrooms (id, school_id, name, created_at, share_camera, share_microphone) VALUES (?, ?, ?, ?, 1, 1)').run(id, user.schoolId, name, Date.now());
     response.status(201).json({ id, name });
   });
 
@@ -241,7 +241,8 @@ export async function createApplication(options = {}) {
     const status = error.status ?? 500;
     if (error.retryAfter) response.set('Retry-After', String(error.retryAfter));
     if (status >= 500) console.error(error);
-    response.status(status).json({ message: status >= 500 ? '服务器处理失败，请稍后重试' : error.message });
+    response.status(status).json({ message: status >= 500 ? '服务器处理失败，请稍后重试' : error.message,
+      ...(error instanceof HttpError && status < 500 && error.code && { code: error.code }) });
   });
   let closed = false;
   return {

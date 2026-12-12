@@ -124,8 +124,33 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
 .watch-grid{margin-top:21px;display:grid;grid-template-columns:minmax(0,1fr) clamp(308px,27vw,395px);gap:22px;align-items:start}
 .viewer{color:white;background:var(--ink);border:0;border-radius:17px;margin:0}
 .watch-controls,.audio-row,.stream-state{padding:12px 18px;flex-wrap:wrap}
-.watch-controls select,#microphone-source{color:white;background:var(--ink);border-color:#516b70;width:auto;max-width:100%;padding:7px 8px;font-size:15px}
-#camera-source{max-width:min(205px,100%)}#route{margin-left:auto}
+#watch-settings select{color:white;background:var(--ink);border-color:#718b8d;width:auto;max-width:100%;padding:7px 8px;font-size:14px}
+#watch-settings{padding:0 18px 10px}
+#watch-settings summary{color:#dff2ea;cursor:pointer;font-size:14px;font-weight:700;padding:8px 0}
+.watch-settings-selects{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#watch-settings .audio-row{padding-inline:0;margin-top:8px}
+#resume-audio,#call-play-audio{margin:8px 14px}
+#call-dial{display:flex;gap:5px;margin-left:auto}
+#call-dial button{min-height:40px;padding:6px 8px;white-space:nowrap;font-size:13px;background:#254348;color:#f1f7f4;border-color:#738b8b}
+#call-dial [data-call-mode=video]{background:#d6ecdd;color:#16372c;border-color:#d6ecdd}
+#call-actions{display:grid;grid-template-columns:minmax(0,1fr) 44px 44px minmax(0,1fr);align-items:center;gap:8px;padding:7px 14px;border-top:1px solid #345055}
+#call-actions button{position:relative;display:grid;place-items:center;width:44px;height:44px;padding:0;border-radius:50%;background:#e0f2e6;color:#174a36;border-color:#c2ddcc}
+#call-actions button svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#call-actions button[aria-pressed=false]{background:#eef2ef;color:#263d37;border-color:#d6e2dc}
+#call-actions button[aria-pressed=false]::after{content:"";position:absolute;width:23px;height:2px;inset:calc(50% - 1px) auto auto calc(50% - 11.5px);background:currentColor;box-shadow:0 1.5px #eef2ef;transform:rotate(-45deg);pointer-events:none}
+#call-microphone{grid-column:2}
+#call-camera{grid-column:3}
+#call-actions.voice-only #call-microphone{grid-column:2 / 4;justify-self:center}
+#call-actions #call-hangup{grid-column:4;justify-self:end;width:58px;background:#f7d9d6;color:#742a28;border-color:#e5aaa7;font-size:12px}
+#call-actions #call-status{grid-column:1;grid-row:1}
+#call-route{margin-left:auto;order:1}
+#call-status{color:#deefe7;overflow-wrap:anywhere;font-size:12px;font-weight:700}
+#call-feedback:has(#call-status:not([hidden])){padding:5px 14px;text-align:center}
+#call-video{position:absolute;inset:0}
+.viewer[data-call-picture] :is(.watch-controls:not(#call-bar),.stream-state,#watch-settings,#extra-video,#reconnecting-frame,#resume-audio,#quality-status,#microphone-status,#media-permission-status){display:none}
+.viewer[data-call-picture] #screen-video{position:absolute;inset:0}
+.viewer[data-call-picture] .video-surface:not([data-call-screen]) #screen-video{visibility:hidden}
+.viewer[data-call-picture] .video-surface:after{display:none!important}
 .segments{gap:3px;padding:4px;background:#edf2f1;border-radius:12px}
 .segments button{flex:1;color:var(--muted);background:none;white-space:nowrap;padding:9px 14px}
 .segments button[aria-pressed=true]{color:var(--green);background:white;box-shadow:0 1px 5px #17372b19}
@@ -140,10 +165,11 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
 .video-surface[data-small-dragging]{--small-top:var(--drag-top);--small-right:auto;--small-bottom:auto;--small-left:var(--drag-left)}
 #extra-video,#reconnecting-frame{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
 .video-surface:not([data-dual]) #extra-video{visibility:hidden}
-.video-surface[data-dual] #fullscreen{inset:10px 12px auto auto}
-.video-surface[data-dual][data-small-top]:not([data-small-left]) #fullscreen{inset:auto 12px 10px auto}
-.video-surface[data-dual]:not([data-extra-main]) #extra-video,.video-surface[data-extra-main] #screen-video{position:absolute;inset:var(--small-top) var(--small-right) var(--small-bottom) var(--small-left);width:var(--small-width);height:auto;aspect-ratio:16/9;object-fit:contain;border-radius:9px;background:#0b1b20}
-.video-surface[data-extra-main] #screen-video{z-index:1}
+.video-surface:is([data-dual],[data-call-screen]) #fullscreen{inset:10px 12px auto auto}
+.video-surface:is([data-dual],[data-call-screen])[data-small-top]:not([data-small-left]) #fullscreen{inset:auto 12px 10px auto}
+.video-surface[data-dual]:not([data-extra-main]) #extra-video,.video-surface[data-extra-main] #screen-video,
+.viewer[data-call-picture] .video-surface[data-call-screen]:not([data-call-screen-main]) #screen-video,.video-surface[data-call-screen-main] #call-video{position:absolute;inset:var(--small-top) var(--small-right) var(--small-bottom) var(--small-left);width:var(--small-width);height:auto;aspect-ratio:16/9;object-fit:contain;border-radius:9px;background:#0b1b20}
+.video-surface[data-extra-main] #screen-video,.video-surface[data-call-screen-main] #call-video{z-index:1}
 #main-video-label,#swap-video{position:absolute;background:#0d202ae8;color:white}
 #main-video-label{top:10px;left:10px;padding:4px 8px;border-radius:5px;font-size:13px}
 .video-surface[data-small-top][data-small-left] #main-video-label{inset:auto auto 10px 10px}
@@ -242,8 +268,7 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
   .watch-main header a{padding:8px 10px;font-size:14px}.watch-grid{margin:0}
   .viewer{border-radius:0}.watch-controls{padding:9px 12px;gap:6px}
   .watch-controls button{padding:8px 10px;font-size:14px}
-  .watch-controls select{padding:7px 3px;font-size:14px}
-  #camera-source{order:4;max-width:100%;width:100%}
+  #watch-settings{padding-inline:14px}
   .stream-state,.audio-row{gap:6px 14px;padding:9px 14px;justify-content:space-between}
   #quality-status,#media-permission-status{padding-inline:14px}
   .composer{border:none;box-shadow:none;margin:0;padding:16px}
@@ -252,4 +277,8 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
   .watch-grid.composing .viewer{position:sticky;top:0;z-index:1}
   .watch-grid.composing .viewer>:not(.video-surface){display:none}
   .watch-grid.composing .video-surface{height:min(18dvh,128px)}
+}
+@media(max-width:355px){
+  .watch-controls .segments button,#call-dial button{padding-inline:6px;font-size:12px}
+  #call-status{font-size:11px}
 }

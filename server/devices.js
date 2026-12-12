@@ -4,7 +4,7 @@ import { transaction } from './database.js';
 import { HttpError, findLoginAccount, hashToken, loginIdentifier, newToken, requireRole, text, credentials, verifyPassword } from './auth.js';
 import {failureGuard} from './security.js';
 
-export function authenticatedDevice(database, request) {
+export function authenticatedDevice(database, request, { allowClosed = false } = {}) {
   const header = request.headers.authorization;
   if (!header?.startsWith('Bearer ')) throw new HttpError(401, '设备凭据无效，请重新申请接入');
   const device = database.prepare(`SELECT d.id, d.name, d.status, d.classroom_id AS classroomId,
@@ -12,7 +12,8 @@ export function authenticatedDevice(database, request) {
     FROM devices d JOIN classrooms c ON c.id = d.classroom_id JOIN schools s ON s.id = c.school_id
     WHERE d.token_hash = ? AND d.status IN ('pending','approved') AND s.status = 'approved'
   `).get(hashToken(header.slice(7)));
-  if (!device) throw new HttpError(401, '设备绑定已失效，请联系学校管理员');
+  if (!device) throw new HttpError(401, '设备绑定已失效，请联系学校管理员', 'device-binding-invalid');
+  if (device.schoolState === 'closed' && !allowClosed) throw new HttpError(403, '学校已注销');
   return device;
 }
 
@@ -20,6 +21,8 @@ export function deviceRoutes(database, options) {
   const router = Router();
   function assertDeviceAdminAction(device, action) {
     if (device.status !== 'approved') throw new HttpError(403, '设备尚未批准');
+    if (device.schoolState === 'closed' && ['verify','unbind'].includes(action)) return;
+    if (action === 'unbind') throw new HttpError(403, '仅在学校已注销时可解除本机绑定');
     if (device.schoolState === 'active') return;
     if (device.schoolState === 'paused' && ['verify','exit'].includes(action)) return;
     throw new HttpError(403, device.schoolState === 'paused' ? '学校已停用，仅支持验证本校管理员后退出学生端' : '学校已注销');
@@ -45,16 +48,35 @@ export function deviceRoutes(database, options) {
     database.prepare("INSERT INTO devices VALUES (?, ?, ?, ?, 'pending', ?)").run(id, classroomId, name, hashToken(token), Date.now());
     response.status(201).json({ id, token });
   });
-  router.get('/devices/me', (request, response) => response.json({ device: authenticatedDevice(database, request) }));
+  const readBinding = request => authenticatedDevice(database, request, { allowClosed: true });
+  const adminMode = device => device.schoolState === 'closed' ? { unbindOnly: true } :
+    device.schoolState === 'paused' ? { exitOnly: true } : {};
+  router.get('/devices/me', (request, response) => response.json({ device: readBinding(request) }));
   router.post('/devices/admin-authorize', async (request, response) => {
-    const {action}=request.body;
-    if (action !== undefined && !['verify','exit','permissions'].includes(action)) throw new HttpError(400,'无效设备管理操作');
-    const device = authenticatedDevice(database, request);
+    const {action, authorization: suppliedGrant}=request.body;
+    if (action !== undefined && !['verify','exit','permissions','unbind'].includes(action)) throw new HttpError(400,'无效设备管理操作');
+    const device = readBinding(request);
     assertDeviceAdminAction(device, action);
-    if(typeof request.body.authorization==='string'&&request.body.authorization.length<=100){
-      const grant=database.prepare("SELECT 1 FROM device_admin_sessions a JOIN users u ON u.id=a.user_id WHERE a.token_hash=? AND a.device_id=? AND a.expires_at>? AND a.password_hash=u.password_hash AND u.role='school_admin' AND u.active=1 AND u.school_id=?").get(hashToken(request.body.authorization),device.id,Date.now(),device.schoolId);
+    function assertGrant(currentDevice) {
+      if(typeof suppliedGrant!=='string'||suppliedGrant.length>100)throw new HttpError(403,'请先验证本校学校管理员');
+      const grant=database.prepare("SELECT 1 FROM device_admin_sessions a JOIN users u ON u.id=a.user_id WHERE a.token_hash=? AND a.device_id=? AND a.expires_at>? AND a.password_hash=u.password_hash AND u.role='school_admin' AND u.active=1 AND u.school_id=?").get(hashToken(suppliedGrant),currentDevice.id,Date.now(),currentDevice.schoolId);
       if(!grant)throw new HttpError(403,'本次设备管理授权已失效，请重新验证');
-      return response.json({ok:true, ...(device.schoolState === 'paused' && {exitOnly:true})});
+    }
+    if (action === 'unbind') {
+      transaction(database, () => {
+        const currentDevice = readBinding(request);
+        assertDeviceAdminAction(currentDevice, action);
+        assertGrant(currentDevice);
+        database.prepare("UPDATE devices SET status='replaced' WHERE id=?").run(currentDevice.id);
+        database.prepare('DELETE FROM device_admin_sessions WHERE device_id=?').run(currentDevice.id);
+      });
+      options.onDevicesInvalidated?.([device.id]);
+      return response.json({ok:true});
+    }
+    if(typeof suppliedGrant==='string'&&suppliedGrant.length<=100){
+      assertGrant(device);
+      if (action === 'permissions') throw new HttpError(409, '请在学校网页后台的班级管理中设置媒体共享');
+      return response.json({ok:true, ...adminMode(device)});
     }
     const identifier=loginIdentifier(request.body.username);
     const {password}=credentials({username:'device',password:request.body.password});
@@ -66,15 +88,16 @@ export function deviceRoutes(database, options) {
     const valid = await verifyPassword(password, account?.password_hash ?? fallback);
     if (!valid || !account) throw new HttpError(403, '请使用本校学校管理员账号授权');
     // 密码校验期间绑定可能被替换，必须再次验证。
-    const currentDevice = authenticatedDevice(database, request);
+    const currentDevice = readBinding(request);
     assertDeviceAdminAction(currentDevice, action);
     const current=findLoginAccount(database,identifier);
     if(current?.id!==account.id || current.role!=='school_admin' || current.school_id!==device.schoolId || !current.active || current.password_hash!==account.password_hash) {
       throw new HttpError(403,'管理员身份已变更，请重新授权');
     }
+    if (action === 'permissions') throw new HttpError(409, '请在学校网页后台的班级管理中设置媒体共享');
     const authorization=newToken();
     database.prepare('INSERT INTO device_admin_sessions VALUES (?,?,?,?,?)').run(hashToken(authorization),account.id,device.id,account.password_hash,Date.now()+60000);
-    guard.success();response.json({ ok: true,authorization, ...(currentDevice.schoolState === 'paused' && {exitOnly:true}) });
+    guard.success();response.json({ ok: true,authorization, ...adminMode(currentDevice) });
   });
   router.post('/devices/cancel', (request, response) => {
     const device = authenticatedDevice(database, request);

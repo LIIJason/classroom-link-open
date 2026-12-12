@@ -74,3 +74,45 @@ test('学生端管理仅凭本校管理员密码取得限定设备的短期授�
   assert.equal((await authorize(0,{authorization:grant.body.authorization})).status,200);
   assert.equal((await authorize(1,{authorization:grant.body.authorization})).status,403);
 });
+
+test('注销时的管理员授权只能用于本机解绑，恢复时过期',async t=>{
+  const {school,platform,client,origin}=await setup(t);
+  const admin=await school('closed-device-admin');
+  await school('foreign-closed-admin');
+  const schoolId=(await admin('/me')).body.user.schoolId;
+  const devices=[];
+  for(const name of ['注销一班','注销二班']){
+    const classroomId=(await admin('/classrooms',{name})).body.id;
+    devices.push((await client()('/devices/apply',{schoolId,classroomId,name:'测试设备'})).body);
+  }
+  await admin('/devices/approval',{deviceIds:devices.map(device=>device.id),replace:false});
+  async function send(index,path,body){
+    const response=await fetch(origin+'/api/devices/'+path,{method:body?'POST':'GET',headers:{Authorization:`Bearer ${devices[index].token}`,'Content-Type':'application/json','X-Classroom-Request':'1'},body:body&&JSON.stringify(body)});
+    return {status:response.status,body:await response.json()};
+  }
+  const manage=`/platform/schools/${schoolId}/manage`, reason='测试注销设备解绑授权范围';
+  const password='school-test-password';
+  const credentials={username:'closed-device-admin',password};
+  await platform(manage,{action:'pause',reason});
+  assert.equal((await platform(manage,{action:'close',reason,confirmName:'closed-device-admin',adminPassword:'platform-test-password'})).status,200);
+  assert.equal((await send(0,'admin-authorize',{action:'verify',...credentials,password:'incorrect-password'})).status,403);
+  assert.equal((await send(0,'admin-authorize',{action:'verify',...credentials,username:'foreign-closed-admin'})).status,403);
+  assert.equal((await send(0,'admin-authorize',{action:'unbind',...credentials})).status,403);
+  const verified=await send(0,'admin-authorize',{action:'verify',...credentials});
+  assert.equal(verified.status,200);
+  assert.equal(verified.body.unbindOnly,true);
+  const authorization=verified.body.authorization;
+  for(const action of ['exit','permissions']) assert.equal((await send(0,'admin-authorize',{action,authorization})).status,403);
+  assert.equal((await send(0,'heartbeat',{})).status,403);
+  assert.equal((await send(0,'update')).status,403);
+  assert.equal((await send(1,'admin-authorize',{action:'unbind',authorization})).status,403);
+  const otherGrant=(await send(1,'admin-authorize',{action:'verify',...credentials})).body.authorization;
+  assert.ok(otherGrant);
+  assert.equal((await send(0,'admin-authorize',{action:'unbind',authorization})).status,200);
+  assert.equal((await send(0,'me')).body.code,'device-binding-invalid');
+  assert.equal((await send(1,'me')).body.device.status,'approved');
+  assert.equal((await platform(manage,{action:'restore',reason})).status,200);
+  assert.equal((await platform(manage,{action:'resume',reason})).status,200);
+  assert.equal((await send(1,'admin-authorize',{action:'permissions',authorization:otherGrant})).status,403);
+  assert.equal((await send(0,'me')).status,401);
+});

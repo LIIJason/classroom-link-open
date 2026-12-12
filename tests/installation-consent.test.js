@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 const { consumeInstallationConsent } = createRequire(import.meta.url)('../student/installation-consent.cjs');
 
-test('仅消费安装页确认的授权，一次消费且保留绑定和平台地址', (t) => {
+test('仅消费新安装确认的授权，一次消费且保留平台地址', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'classroom-consent-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const initial = { encryptedToken: 'test-token', serverUrl: 'https://example.test', allowCamera: false, allowMicrophone: false };
+  const initial = { encryptedToken: null, serverUrl: 'https://example.test' };
   assert.deepEqual(consumeInstallationConsent(directory, initial, () => assert.fail('不应写入')), initial);
   writeFileSync(join(directory, 'installation-media-consent.ini'), 'version=1\r\nmicrophone=1\r\ncamera=1\r\n');
   let saved;
@@ -42,11 +42,20 @@ test('未勾选、无授权文件和无效文件均不意外开放权限，持�
 
 test('新版安装同意记录保存版本与时间，拒绝不同意或缺少媒体授权，静默升级不重复开启',t=>{
   const directory=mkdtempSync(join(tmpdir(),'classroom-agreement-'));t.after(()=>rmSync(directory,{recursive:true,force:true}));
-  const file=join(directory,'installation-media-consent.ini'),initial={encryptedToken:'test-binding',serverUrl:'https://example.test',allowMicrophone:false,allowCamera:false};
+  const file=join(directory,'installation-media-consent.ini'),initial={encryptedToken:null,serverUrl:'https://example.test'};
   for(const invalid of ['version=2\nagreement=0\nmicrophone=1\ncamera=1\n','version=2\nagreement=1\nmicrophone=0\ncamera=1\n']){
     writeFileSync(file,invalid);assert.deepEqual(consumeInstallationConsent(directory,initial,()=>assert.fail('不同意不能保存授权')),initial);
   }
   writeFileSync(file,'version=2\r\nagreement=1\r\nmicrophone=1\r\ncamera=1\r\n');
   const accepted=consumeInstallationConsent(directory,initial,()=>{});assert.equal(accepted.installationAgreementVersion,1);assert.ok(accepted.installationAgreementAcceptedAt>0);assert.equal(accepted.allowCamera,true);assert.equal(accepted.allowMicrophone,true);assert.equal(accepted.encryptedToken,initial.encryptedToken);
   const revoked={...accepted,allowCamera:false,allowMicrophone:false};assert.deepEqual(consumeInstallationConsent(directory,revoked,()=>assert.fail('升级不能重新授权')),revoked);
+  for (const existing of [
+    { ...revoked, encryptedToken: 'test-binding', allowMicrophone: true },
+    { encryptedToken: 'test-binding', allowMicrophone: false, allowCamera: true },
+    { encryptedToken: null, allowCamera: false },
+  ]) {
+    writeFileSync(file,'version=2\r\nagreement=1\r\nmicrophone=1\r\ncamera=1\r\n');
+    assert.deepEqual(consumeInstallationConsent(directory,existing,()=>assert.fail('手动覆盖安装也不能重开权限')),existing);
+    assert.equal(existsSync(file),false);
+  }
 });
