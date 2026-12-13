@@ -6,19 +6,21 @@
   <title>学生端下载 · 教室连接</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/redesign.css">
   <script type="module" src="/downloads.js"></script>
 </head>
-<body>
-  <main class="workspace">
-    <h1>教室连接 · Windows 学生端</h1>
-    <p>所有学校共用安装包。安装后搜索学校、选择班级并等待学校管理员审批。</p>
-    <nav class="public-links download-links" aria-label="平台资源">
-      <a href="/">返回平台登录</a>
-      <a class="button secondary" href="/guide.html#school">学生端安装说明</a>
-      <a class="button secondary" href="/support.html">支持与交流</a>
-    </nav>
-    <p id="download-state" role="status">正在读取版本…</p>
-    <section id="download-list"></section>
+<body class="redesign-public">
+  <main class="public-content">
+    <header class="public-hero"><h1>下载教室连接学生端</h1><p>用于教室里的 Windows 一体机。</p></header>
+    <div class="dashboard-split">
+      <div><p id="download-state" role="status">正在读取版本…</p><section id="download-list"></section></div>
+      <section class="panel"><h2>安装后怎么做</h2>
+        <ol><li>打开学生端，保存平台地址。</li><li>在一体机生成绑定二维码，老师扫码登录。</li><li>在一体机核对账号和班级并确认。</li></ol>
+        <nav class="public-links download-links" aria-label="平台资源">
+          <a href="/guide.html#owner">学生端安装说明</a><a href="/support.html">支持与交流</a><a href="/">返回平台登录</a>
+        </nav>
+      </section>
+    </div>
   </main>
 </body>
 </html>

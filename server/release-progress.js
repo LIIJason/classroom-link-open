@@ -46,6 +46,5 @@ export function releaseProgress(release,device,report,online,now=Date.now()){
   if(matching&&['downloading','available'].includes(report.updateStatus))return status(report.updateStatus);
   if(release.pilotFromVersion&&!readyForPilot(release,report))return status('pilot-wait');
   if(device.offeredAt)return status('offered');
-  if(report&&!trust.acceptsAgreementRelease(release,report.version))return status('manual');
   return status(online?'waiting':'offline');
 }

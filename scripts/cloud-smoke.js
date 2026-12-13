@@ -12,7 +12,7 @@ try { fixture = JSON.parse(await readFile(fixturePath, 'utf8')); }
 catch (error) {
   if (error.code !== 'ENOENT') throw error;
   const suffix = randomBytes(4).toString('hex');
-  fixture = { suffix, schoolName: `部署验收学校（测试 ${suffix}）`, username: `qa-school-${suffix}`, password: randomBytes(24).toString('base64url'), teacherUsername: `qa-teacher-${suffix}`, teacherPassword: randomBytes(24).toString('base64url') };
+  fixture = { suffix, teacherUsername: `qa-teacher-${suffix}`, teacherPassword: randomBytes(24).toString('base64url') };
   await writeFile(fixturePath, JSON.stringify(fixture, null, 2), { mode: 0o600 });
 }
 function client() {
@@ -54,28 +54,16 @@ async function waitUntil(operation, timeout = 15_000) {
 const platform = client();
 expectStatus(await platform('/login', { username: environment.ADMIN_USERNAME, password: environment.ADMIN_PASSWORD }), 200);
 expectStatus(await platform('/classrooms'), 403);
-const schools = expectStatus(await platform('/school-applications'), 200).schools;
-let school = schools.find((entry) => entry.name === fixture.schoolName);
-if (!school) {
-  const result = expectStatus(await client()('/school-applications', { schoolName: fixture.schoolName, region: '部署测试', contact: '自动验收', phone: '00000000000', username: fixture.username, password: fixture.password }), 201);
-  school = { id: result.schoolId, status: 'pending' };
-}
-if (school.status === 'pending') expectStatus(await platform(`/school-applications/${school.id}/decision`, { decision: 'approved' }), 200);
-if (school.status === 'rejected') throw new Error('测试学校已被拒绝，停止自动审批');
-const administrator = client();
-expectStatus(await administrator('/login', { username: fixture.username, password: fixture.password }), 200);
-let classroom = expectStatus(await administrator('/classrooms'), 200).classrooms.find((entry) => entry.name === '部署测试班级');
-if (!classroom) classroom = expectStatus(await administrator('/classrooms', { name: '部署测试班级' }), 201);
-const teachers = expectStatus(await administrator('/teachers'), 200).teachers;
-let teacher = teachers.find((entry) => entry.username === fixture.teacherUsername);
-if (!teacher) {
-  const invite = expectStatus(await administrator('/school/invite'), 200);
-  const result = expectStatus(await client()('/teachers/register', { inviteToken: invite.token, username: fixture.teacherUsername, password: fixture.teacherPassword, name: '部署测试老师' }), 201);
-  teacher = { id: result.userId };
-}
-expectStatus(await administrator(`/teachers/${teacher.id}/authorization`, { active: true, classroomIds: [classroom.id] }), 200);
 const teacherClient = client();
-expectStatus(await teacherClient('/login', { username: fixture.teacherUsername, password: fixture.teacherPassword }), 200);
+const credentials={username:fixture.teacherUsername,password:fixture.teacherPassword};
+let login=await teacherClient('/login',credentials);
+if (login.status===401) {
+  expectStatus(await teacherClient('/teachers/register',{...credentials,confirmPassword:credentials.password}),201);
+  login=await teacherClient('/login',credentials);
+}
+expectStatus(login,200);
+const className='部署测试班级 '+fixture.suffix;
+let classroom=expectStatus(await teacherClient('/classrooms'),200).classrooms.find(room=>room.name===className && room.isOwner);
 console.log('Cloud accounts verified');
 let electron;
 let browser;
@@ -93,18 +81,19 @@ try {
   if (storedSettings?.encryptedToken) await waitUntil(async () => !!(await control.evaluate(() => window.student.command('state'))).device);
   const initialState = await control.evaluate(() => window.student.command('state'));
   if (!initialState.device) {
-    await control.getByLabel('学校完整名称或关键词').fill(fixture.schoolName);
-    await control.getByRole('button', { name: '搜索学校', exact: true }).click();
-    await control.getByLabel('学校', { exact: true }).selectOption({ label: `${fixture.schoolName} · 部署测试` });
-    await control.getByLabel('班级', { exact: true }).selectOption({ label: '部署测试班级' });
-    await control.getByLabel('设备名称').fill(`部署验收学生端 ${fixture.suffix}`);
-    await control.getByRole('button', { name: '提交接入申请' }).click();
-    await control.getByText('等待学校管理员批准接入', { exact: true }).waitFor();
+    await control.getByLabel('本机名称').fill('部署验收学生端 '+fixture.suffix);
+    await control.getByRole('button',{name:'生成绑定二维码'}).click();
+    await control.getByRole('img',{name:'老师用手机扫描绑定二维码'}).waitFor();
+    const code=new URL(await control.getByLabel('扫码链接').inputValue()).hash.slice('#pair/'.length);
+    expectStatus(await teacherClient('/device-pairings/scan',{code,name:className,classroomId:classroom?.id,replace:true}),200);
+    await control.getByRole('button',{name:'确认绑定'}).click();
+  } else if (initialState.device.classroomId!==classroom?.id) {
+    throw new Error('隔离测试学生端已绑定其他班级，请先由原班级班主任解绑');
   }
-  const devices = expectStatus(await administrator('/devices'), 200).devices;
-  const pending = devices.find((device) => device.classroomId === classroom.id && device.status === 'pending' && device.name === `部署验收学生端 ${fixture.suffix}`);
-  if (pending) expectStatus(await administrator('/devices/approval', { deviceIds: [pending.id], replace: true }), 200);
-  await waitUntil(async () => expectStatus(await administrator('/devices'), 200).devices.some((device) => device.classroomId === classroom.id && device.online));
+  await waitUntil(async () => {
+    classroom=expectStatus(await teacherClient('/classrooms'),200).classrooms.find(room=>room.name===className && room.isOwner);
+    return classroom?.online;
+  });
   console.log('Student online');
   await electron.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) window.webContents.setAudioMuted(true); });
   await control.evaluate(forceRelay);
@@ -114,10 +103,10 @@ try {
   await context.addCookies([{ name: 'classroom_session', value: teacherClient.cookie.slice('classroom_session='.length), url: origin, httpOnly: true, secure: true, sameSite: 'Strict' }]);
   const page = await context.newPage();
   await page.goto(origin);
-  await page.getByRole('heading', { name: '部署测试班级', exact: true }).waitFor();
+  await page.getByRole('heading', { name: className, exact: true }).waitFor();
   await mkdir('.data/qa', { recursive: true });
   await page.screenshot({ path: '.data/qa/cloud-classrooms.png', fullPage: true });
-  await page.getByRole('link', { name: '进入班级 →' }).click();
+  await page.getByRole('link', { name: className, exact: true }).click();
   console.log('Waiting for relay media');
   await page.waitForFunction(() => {
     const video = document.querySelector('#screen-video');
@@ -151,8 +140,8 @@ try {
   await page.getByRole('button', { name: '停止录音', exact: true }).click();
   await page.getByRole('button', { name: '发送语音', exact: true }).click();
   await page.getByText('已播放', { exact: true }).waitFor();
-  const report = { measuredAt: new Date().toISOString(), origin, strictHttps: true, platformClassroomAccessDenied: true, schoolRegistrationApproval: true, teacherApprovalAndClassroomGrant: true, windowsStudentEnrollment: true, forcedRelayScreenAndAudio: media, qualityHotSwitch: true, textReceivedAndDisplayed: true, browserVoiceReceivedAndPlayed: true, schoolId: school.id, classroomId: classroom.id, limitations: '测试学校与班级为自动验收数据。本机Windows11通过公网服务器强制中继，不代表实际学校Windows10、物理手机或100路真实媒体容量验收。未保存屏幕画面。' };
+  const report = { measuredAt: new Date().toISOString(), origin, strictHttps: true, platformClassroomAccessDenied: true, teacherRegistrationAndClassroomOwnership: true, windowsStudentEnrollment: true, forcedRelayScreenAndAudio: media, qualityHotSwitch: true, textReceivedAndDisplayed: true, browserVoiceReceivedAndPlayed: true, classroomId: classroom.id, limitations: '测试班级为自动验收数据。本机Windows11通过公网服务器强制中继，不代表实际学校Windows10、物理手机或100路真实媒体容量验收。未保存屏幕画面。' };
   await writeFile('.data/qa/cloud-smoke.json', JSON.stringify(report, null, 2));
-  await writeFile('.data/deploy/test-school-login.txt', [`平台地址 ${origin}`, `测试学校 ${fixture.schoolName}`, `学校管理员 ${fixture.username}`, `学校管理员密码 ${fixture.password}`, `测试老师 ${fixture.teacherUsername}`, `测试老师密码 ${fixture.teacherPassword}`, ''].join('\n'), { mode: 0o600 });
+  await writeFile('.data/deploy/test-teacher-login.txt', [`平台地址 ${origin}`, `测试老师 ${fixture.teacherUsername}`, `测试老师密码 ${fixture.teacherPassword}`, ''].join('\n'), { mode: 0o600 });
   console.log(JSON.stringify(report, null, 2));
 } finally { await browser?.close(); await electron?.close(); }

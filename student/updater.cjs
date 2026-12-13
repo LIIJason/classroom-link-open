@@ -109,7 +109,7 @@ function createUpdater({app,origin,userData,request,busy,report,publicKey,notify
       const nextFile=await downloadRelease(origin(),policy.target,directory,{publicKey});
       const oldFile=await downloadRelease(origin(),policy.current,directory,{publicKey});
       status('ready');
-      if(policy.reportDownload&&reportDownloaded){
+      if(reportDownloaded){
         try{await reportDownloaded(release.version);}catch{/* Installation still requires a fresh policy check. */}
       }
       const latestPolicy=await request(`/devices/update?version=${encodeURIComponent(app.getVersion())}`);
@@ -128,11 +128,9 @@ function createUpdater({app,origin,userData,request,busy,report,publicKey,notify
         const powershell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
         helper=spawn(powershell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',runnerPath,'-Configuration',configPath,'-Launch'],{cwd:directory,stdio:'ignore',windowsHide:true});
         await waitForRunner(helper,config);
-        if(latestPolicy.confirmInstallation){
-          try{await reportInstalling(release.version);}catch(error){
-            if(error.status===409){status('ready','busy');return {available:true,waiting:true};}
-            status('failed','network');return {error:'network'};
-          }
+        try{await reportInstalling(release.version);}catch(error){
+          if(error.status===409){status('ready','busy');return {available:true,waiting:true};}
+          status('failed','network');return {error:'network'};
         }
         if(busy()||!updateWindow(latestPolicy.settings)){status('ready','busy');return {available:true,waiting:true};}
         result=await saveAttempt(config,'installing','none');

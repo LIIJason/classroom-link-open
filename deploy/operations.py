@@ -133,7 +133,7 @@ def main():
                     problems.append('服务器可用内存不足')
             except (ValueError, KeyError, StopIteration, IndexError):
                 problems.append('宿主负载采集异常')
-        latest = read_json(ROOT / '.data/backups/latest.json', {})
+        latest = read_json(ROOT / '.data/backups/first/latest.json', {})
         latest_at = latest.get('createdAt', 0) / 1000
         local = dt.datetime.fromtimestamp(now, ZONE)
         same_day = latest_at and dt.datetime.fromtimestamp(latest_at, ZONE).date() == local.date()
@@ -141,7 +141,7 @@ def main():
         if due and now - last_backup_attempt >= 1800:
             last_backup_attempt = now
             try:
-                output = command(['docker', 'compose', 'exec', '-T', 'app', 'timeout', '120', 'node', 'server/backup.js', '/app/.data/classroom.sqlite', '/app/backups'], timeout=140)
+                output = command(['docker', 'compose', 'exec', '-T', 'app', 'timeout', '120', 'node', 'server/backup.js', '/app/.data/first/classroom.sqlite', '/app/backups/first'], timeout=140)
                 latest = json.loads(output)
                 latest_at = latest['createdAt'] / 1000
                 last_backup_failed = not latest.get('verified')

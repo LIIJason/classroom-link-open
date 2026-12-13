@@ -5,8 +5,8 @@ import {setup} from './helpers.js';
 import {summarizeDistributed} from '../scripts/capacity-summary.js';
 
 test('分布式组仅平台创建、角色票据隔离、所有分片就绪后统一计时，释放后失效',async t=>{
-  const {platform,school,origin}=await setup(t,{capacityLabEnabled:true,turnSecret:'group-test-secret',turnUrls:['turn:127.0.0.1:3478?transport=udp']});
-  const admin=await school('group-school','组测试学校');
+  const {platform,teacher,origin}=await setup(t,{capacityLabEnabled:true,turnSecret:'group-test-secret',turnUrls:['turn:127.0.0.1:3478?transport=udp']});
+  const admin=await teacher('group-school');
   async function call(path,body,cookie=platform.cookie,extra={}){const response=await fetch(origin+'/capacity-lab/api/'+path,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Classroom-Request':'1',...(cookie?{Cookie:cookie}:{}),...extra},body:body===undefined?undefined:JSON.stringify(body)});return {status:response.status,body:await response.json()};}
   assert.equal((await call('groups',{shards:2,countPerShard:1,duration:30},admin.cookie)).status,403);
   assert.equal((await call('groups',{shards:10,countPerShard:25,duration:30})).status,400);

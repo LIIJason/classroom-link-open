@@ -65,22 +65,24 @@ export function diagnosticsRoutes(db,hub) {
     response.json({ok:true});
   });
   router.get('/diagnostics',(request,response)=>{
-    const user=requireRole(request,'school_admin','platform_admin');
-    const local=user.role==='school_admin', args=local?[user.schoolId]:[];
-    const visibleSchool = "s.status='approved' AND s.lifecycle IN ('active','paused')";
-    const schools=db.prepare(`SELECT s.id,s.name,s.region,s.lifecycle FROM schools s WHERE ${visibleSchool} ${local?'AND s.id=?':''} ORDER BY s.name,s.region`).all(...args);
-    const rows=db.prepare(`SELECT d.id,d.name,d.status,COALESCE(c.deleted_name,c.name) AS classroomName,c.school_id AS schoolId,s.name AS schoolName,s.region,
+    requireRole(request,'platform_admin');
+    const rows=db.prepare(`SELECT d.id,d.name,d.status,COALESCE(c.deleted_name,c.name) AS classroomName,c.id AS classroomId,
+      CASE WHEN eu.user_id IS NULL THEN u.username ELSE e.email END AS ownerAccount,
+      e.email AS ownerEmail,
       r.received_at,r.report_json FROM devices d JOIN classrooms c ON c.id=d.classroom_id
-      JOIN schools s ON s.id=c.school_id LEFT JOIN device_reports r ON r.device_id=d.id
-      WHERE d.status IN ('approved','pending') AND c.status!='deleted' AND ${visibleSchool} ${local?'AND c.school_id=?':''} ORDER BY s.name,c.name`).all(...args);
+      JOIN users u ON u.id=c.owner_id
+      LEFT JOIN email_registered_users eu ON eu.user_id=u.id
+      LEFT JOIN administrator_emails e ON e.user_id=u.id
+      LEFT JOIN device_reports r ON r.device_id=d.id
+      WHERE d.status='approved' AND c.owner_id IS NOT NULL AND c.status!='deleted' ORDER BY c.name`).all();
     const steps=db.prepare(`SELECT p.device_id,p.version,p.downloaded_at AS downloadedAt,p.installing_at AS installingAt,
       p.confirmed_at AS confirmedAt,r.status AS resultStatus,r.error AS resultError FROM release_device_steps p
       LEFT JOIN release_device_results r USING(version,device_id) JOIN devices d ON d.id=p.device_id
-      JOIN classrooms c ON c.id=d.classroom_id WHERE d.status='approved' ${local?'AND c.school_id=?':''}
-      ORDER BY COALESCE(p.installing_at,p.downloaded_at)`).all(...args);
+      JOIN classrooms c ON c.id=d.classroom_id WHERE d.status='approved'
+      ORDER BY COALESCE(p.installing_at,p.downloaded_at)`).all();
     const latest=new Map(steps.map(step=>[step.device_id,step]));
     const routes=hub.viewingRoutes();
-    response.json({schools,devices:rows.map(({received_at,report_json,...row})=>{
+    response.json({devices:rows.map(({received_at,report_json,...row})=>{
       const diagnostics=report_json?{...JSON.parse(report_json),receivedAt:received_at,stale:Date.now()-received_at>120000}:null;
       const online=hub.isOnline(row.id), step=latest.get(row.id);
       const update=step?{...step,...releaseProgress({version:step.version},{...step,eligible:true},diagnostics,online)}:null;
@@ -88,22 +90,11 @@ export function diagnosticsRoutes(db,hub) {
     })});
   });
   router.get('/diagnostics/:id/export',(request,response)=>{
-    const user=requireRole(request,'school_admin','platform_admin');
-    const device=db.prepare('SELECT d.id,c.school_id AS schoolId,c.name AS classroomName,s.name AS schoolName FROM devices d JOIN classrooms c ON c.id=d.classroom_id JOIN schools s ON s.id=c.school_id WHERE d.id=?').get(request.params.id);
-    if(!device || user.role==='school_admin' && device.schoolId!==user.schoolId)throw new HttpError(404,'设备不存在');
-    recordAudit(db,user,{id:device.schoolId,name:device.schoolName},'diagnostics-export',{deviceId:device.id});
+    const user=requireRole(request,'platform_admin');
+    const device=db.prepare('SELECT d.id,c.id AS classroomId,c.name AS classroomName FROM devices d JOIN classrooms c ON c.id=d.classroom_id WHERE d.id=?').get(request.params.id);
+    if(!device)throw new HttpError(404,'设备不存在');
+    recordAudit(db,user,'diagnostics-export',{deviceId:device.id,classroomId:device.classroomId});
     response.set('Content-Disposition','attachment; filename="device-diagnostics.json"').json({exportedAt:Date.now(),device,online:hub.isOnline(device.id),diagnostics:reportFor(db,device.id),directProbe:hub.recentDirectProbe(device.id),scope:'Software and device health only; no audio, video, credentials, addresses, user names or process lists.'});
-  });
-  router.get('/school/update-settings',(request,response)=>{
-    const user=requireRole(request,'school_admin');
-    response.json(db.prepare('SELECT automatic,start_hour AS startHour,end_hour AS endHour FROM school_update_settings WHERE school_id=?').get(user.schoolId)??{automatic:0,startHour:20,endHour:6});
-  });
-  router.post('/school/update-settings',(request,response)=>{
-    const user=requireRole(request,'school_admin'),{automatic,startHour,endHour}=request.body;
-    if(typeof automatic!=='boolean' || ![startHour,endHour].every(n=>Number.isInteger(n)&&n>=0&&n<=23) || startHour===endHour)throw new HttpError(400,'请选择有效的更新策略和时间段');
-    db.prepare('INSERT INTO school_update_settings VALUES (?,?,?,?) ON CONFLICT(school_id) DO UPDATE SET automatic=excluded.automatic,start_hour=excluded.start_hour,end_hour=excluded.end_hour').run(user.schoolId,automatic?1:0,startHour,endHour);
-    recordAudit(db,user,db.prepare('SELECT id,name FROM schools WHERE id=?').get(user.schoolId),'update-settings',{automatic,startHour,endHour});
-    response.json({ok:true});
   });
   return router;
 }

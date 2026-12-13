@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron, chromium } from 'playwright';
-import { setup } from './helpers.js';
+import { bindStudent, setup, createClassroomInvitation, joinClassroom } from './helpers.js';
 
 async function waitFor(operation, label) {
   for (let attempt=0; attempt<130; attempt++) {
@@ -20,18 +20,17 @@ test('实际学生端自动接通语音和视频，托盘恢复，授权撤销�
   skip:process.platform !== 'win32' || process.env.RUN_STUDENT_TEST !== '1',timeout:100_000,
 }, async t => {
   const turnUrl=process.env.CLASSROOM_CALL_TEST_TURN_URL;
-  const {origin,school,client}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
-  const admin=await school('call-testing-school','双向通话测试学校');
-  const {id:classroomId}=(await admin('/classrooms',{name:'双向通话测试班'})).body;
-  const {token:inviteToken}=(await admin('/school/invite')).body;
-  const teacher=client(), credentials={username:'call-testing-teacher',password:'call-testing-password'};
-  const {userId}=(await teacher('/teachers/register',{inviteToken,...credentials,name:'通话测试老师'})).body;
-  assert.equal((await admin(`/teachers/${userId}/authorization`,{active:true,classroomIds:[classroomId]})).status,200);
-  assert.equal((await teacher('/login',credentials)).status,200);
+  const {application,origin,teacher:register}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
+  const admin=await register('call-test-owner');
+  application.database.prepare('INSERT INTO administrator_emails VALUES (?,?,?)').run(admin.userId,'owner-first@example.com',Date.now());
+  application.database.prepare('INSERT INTO email_registered_users VALUES (?)').run(admin.userId);
+  const teacher=await register('call-testing-teacher');
+  application.database.prepare('UPDATE users SET name=? WHERE id=?').run('caller@example.com', teacher.userId);
   const env={...process.env,CLASSROOM_SERVER:origin};
   delete env.ELECTRON_RUN_AS_NODE;
-  const profile=resolve('.data/qa','student-call-'+randomUUID());
-  await mkdir(profile,{recursive:true});
+  const profile=resolve('.data/qa',process.env.CLASSROOM_CALL_QA || 'student-call-'+randomUUID());
+  await mkdir(resolve('.data/qa'),{recursive:true});
+  await mkdir(profile);
   const cameraFile=resolve(profile,'synthetic-camera.y4m');
   const frame=Buffer.concat([Buffer.from('FRAME\n'),Buffer.alloc(320*240,90),Buffer.alloc(320*240/2,128)]);
   await writeFile(cameraFile,Buffer.concat([Buffer.from('YUV4MPEG2 W320 H240 F20:1 Ip A1:1 C420\n'),...Array(30).fill(frame)]));
@@ -73,15 +72,11 @@ test('实际学生端自动接通语音和视频，托盘恢复，授权撤销�
       return stream;
     };
   });
-  await control.getByLabel('学校完整名称或关键词').fill('双向通话测试学校');
-  await control.getByRole('button',{name:'搜索学校'}).click();
-  await control.getByLabel('学校',{exact:true}).selectOption({label:'双向通话测试学校 · 四川省成都市'});
-  await control.getByLabel('班级',{exact:true}).selectOption(classroomId);
-  await control.getByRole('button',{name:'提交接入申请'}).click();
-  await control.getByText('等待学校管理员批准接入',{exact:true}).waitFor();
-  const {id:deviceId}=(await admin('/devices')).body.devices[0];
-  assert.equal((await admin('/devices/approval',{deviceIds:[deviceId],replace:false})).status,200);
-  await waitFor(async()=>(await admin('/devices')).body.devices[0].online,'设备上线');
+  const {classroomId}=await bindStudent(control,admin,'双向通话测试班','call-test-owner（ow***@example.com）');
+  await waitFor(async()=>(await admin('/classrooms')).body.classrooms[0].online,'设备上线');
+  const membership='/classroom-memberships/'+classroomId;
+  assert.equal((await joinClassroom(teacher,await createClassroomInvitation(admin,membership))).status,200);
+  assert.equal((await admin(membership+'/join-decision',{userId:teacher.userId,decision:'approved'})).status,200);
 
   const browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-fake-device-for-media-stream']});
   t.after(()=>browser.close());
@@ -91,17 +86,15 @@ test('实际学生端自动接通语音和视频，托盘恢复，授权撤销�
     return context.newPage();
   };
   const management=await setupPage(admin);
-  await management.goto(origin);
+  await management.goto(origin+'/#class-manage/'+classroomId);
   async function openSharing() {
-    await management.getByText('更多 ⋯',{exact:true}).click();
     await management.getByRole('button',{name:'媒体共享',exact:true}).click();
     return management.getByRole('dialog');
   }
   let dialog=await openSharing();
-  const optIn=dialog.getByRole('checkbox',{name:/允许本校管理员和获授权老师发起通话/});
-  assert.equal(await optIn.isChecked(),false);
+  const optIn=dialog.getByRole('checkbox',{name:/允许获授权的老师发起通话/});
+  assert.equal(await optIn.isChecked(),true);
   for (const name of ['教室摄像头','教室麦克风']) await dialog.getByRole('combobox',{name,exact:true}).selectOption('1');
-  await optIn.check();
   await dialog.getByRole('button',{name:'保存共享设置'}).click();
   await dialog.waitFor({state:'hidden'});
   await waitFor(()=>control.evaluate(async()=>{
@@ -243,7 +236,8 @@ test('实际学生端自动接通语音和视频，托盘恢复，授权撤销�
   await waitFor(async()=>(await tooltip()).includes('2 人'),'语音通话期间两个观看会话继续播放');
   assert.deepEqual(await tracks(),[['audio',true]]);
   assert.equal(await page.getByRole('button',{name:'我的摄像头'}).isVisible(),false);
-  assert.match(await tooltip(),/通话测试老师 语音通话/);
+  assert.match(await tooltip(),/ca\*\*\*@example\.com 语音通话/);
+  assert.ok(!(await tooltip()).includes('caller@example.com'));
   assert.notEqual(await student.evaluate(()=>globalThis.callTestTrayIcon),watchingIcon);
   await control.locator('#call-state').getByText('教室麦克风使用中 · 教室摄像头未启用').waitFor();
   await page.getByRole('button',{name:'我的麦克风'}).click();
@@ -330,7 +324,7 @@ test('实际学生端自动接通语音和视频，托盘恢复，授权撤销�
   assert.equal(await video.locator('button,video[controls],audio[controls]').count(),0);
   assert.equal(await student.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(window=>
     window.webContents.getURL().endsWith('/student/call.html')).isClosable()),false);
-  assert.match(await tooltip(),/通话测试老师 视频通话/);
+  assert.match(await tooltip(),/ca\*\*\*@example\.com 视频通话/);
   await control.locator('#call-state').getByText('教室麦克风使用中 · 教室摄像头使用中').waitFor();
   const microphoneButton=page.getByRole('button',{name:'我的麦克风'});
   const cameraButton=page.getByRole('button',{name:'我的摄像头'});
@@ -359,7 +353,7 @@ test('实际学生端自动接通语音和视频，托盘恢复，授权撤销�
   await page.locator('#call-status').getByText(/已撤销/).waitFor();
   await waitFor(()=>!callWindow(),'撤销后视频窗口关闭');
   await control.locator('#call-state').waitFor({state:'hidden'});
-  await waitFor(async()=>!(await tooltip()).includes('通话测试老师'),'撤销后恢复托盘提示');
+  await waitFor(async()=>!(await tooltip()).includes('ca***@example.com'),'撤销后恢复托盘提示');
   await page.waitForFunction(()=>document.querySelector('#screen-video')?.videoWidth>0);
 
   const adminCaller=await setupPage(admin,['camera','microphone']);

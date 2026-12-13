@@ -6,13 +6,13 @@ import { setup } from './helpers.js';
 test('paired capacity room isolates roles, limits signals and stops a real synthetic stream', async t => {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   t.after(() => browser.close());
-  const { origin, platform, school } = await setup(t, { capacityLabEnabled: true });
+  const { origin, platform, teacher } = await setup(t, { capacityLabEnabled: true });
   const call = async (path, body, headers = {}) => {
     const response = await fetch(`${origin}/capacity-lab/api/${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', 'X-Classroom-Request': '1', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
   };
   assert.equal((await call('rooms', {})).status, 401);
-  const schoolAdmin = await school('paired-school');
+  const schoolAdmin = await teacher('paired-school');
   assert.equal((await call('rooms', {}, { Cookie: schoolAdmin.cookie })).status, 403);
   assert.equal((await call('rooms', {}, { Cookie: platform.cookie, Origin: 'https://invalid.example' })).status, 403);
   const created = await call('rooms', {}, { Cookie: platform.cookie });

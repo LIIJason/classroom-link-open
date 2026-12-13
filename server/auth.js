@@ -51,6 +51,13 @@ export function normalizeEmail(value) {
   return email;
 }
 
+export function redactAccountEmails(value) {
+  return value.replace(/([a-z0-9_+.-]+)@([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi, (_, local, domain) => {
+    const prefix = local.slice(0, Math.min(2, local.length - 1));
+    return prefix + '***@' + domain;
+  });
+}
+
 export function loginIdentifier(value) {
   if(typeof value==='string' && value.includes('@'))return normalizeEmail(value);
   return credentials({username:value,password:'username-validation-only'}).username;
@@ -72,10 +79,10 @@ export function sessionUser(database, request) {
   const token = request.headers.cookie?.split(';').map((entry) => entry.trim()).find((entry) => entry.startsWith('classroom_session='))?.slice(18);
   if (!token) return null;
   return database.prepare(`
-    SELECT u.id, COALESCE(e.email,u.username) AS username, u.name, u.role, u.school_id AS schoolId, s.name AS schoolName
-    FROM sessions x JOIN users u ON u.id = x.user_id LEFT JOIN schools s ON s.id = u.school_id LEFT JOIN administrator_emails e ON e.user_id=u.id
+    SELECT u.id, COALESCE(e.email,u.username) AS username, u.name, u.role
+    FROM sessions x JOIN users u ON u.id = x.user_id LEFT JOIN administrator_emails e ON e.user_id=u.id
     WHERE x.token_hash = ? AND x.expires_at > ? AND u.active = 1
-    AND (u.role = 'platform_admin' OR (s.status = 'approved' AND s.lifecycle = 'active'))
+    AND u.role IN ('platform_admin','teacher')
   `).get(hashToken(token), Date.now()) ?? null;
 }
 
@@ -86,7 +93,7 @@ export function requireRole(request, ...roles) {
 }
 
 export function revokeAccountSessions(database, userId) {
-  for (const table of ['sessions', 'device_admin_sessions', 'pending_mfa', 'email_challenges', 'email_password_resets', 'mfa_recoveries', 'account_links']) {
+  for (const table of ['sessions', 'device_admin_sessions', 'email_challenges', 'email_password_resets']) {
     database.prepare(`DELETE FROM ${table} WHERE user_id=?`).run(userId);
   }
 }

@@ -61,7 +61,6 @@ export function mountClassroomCall(classroomId, setVideoCallRoute) {
 
   async function handle(active, message) {
     if (message.type === 'ready') {
-      if (!message.classroomCalls) return finish(active, '平台需要更新后才能通话', false);
       active.socket.send(JSON.stringify({type:'call-request', classroomId, mode:active.mode}));
       return;
     }

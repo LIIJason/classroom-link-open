@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { _electron, chromium } from 'playwright';
-import { setup } from './helpers.js';
+import { bindStudent, setup } from './helpers.js';
 
 async function until(operation, timeout = 20_000) {
   const deadline = Date.now() + timeout;
@@ -23,11 +23,8 @@ function setPageHidden(page, hidden) {
 }
 
 test('独立音轨、后台暂停和恢复视频、媒体切换与管理员退出', { skip: process.env.RUN_STUDENT_TEST !== '1', timeout: 100_000 }, async (t) => {
-  const { school, origin } = await setup(t);
-  const admin = await school('media-admin');
-  const classroom = (await admin('/classrooms', { name: '媒体测试班' })).body;
-  const endpoint = `/classrooms/${classroom.id}/media-sharing`;
-  assert.equal((await admin(endpoint, {camera:false,microphone:false})).status, 200);
+  const { teacher, platform, origin } = await setup(t);
+  const admin = await teacher('media-admin');
   const env = { ...process.env, CLASSROOM_SERVER: origin };
   delete env.ELECTRON_RUN_AS_NODE;
   const profile=resolve('.data',`media-test-${randomUUID()}`);
@@ -48,29 +45,22 @@ test('独立音轨、后台暂停和恢复视频、媒体切换与管理员退�
   await until(async () => electron.windows().some((window) => window.url().endsWith('/student/index.html')));
   const control = electron.windows().find((window) => window.url().endsWith('/student/index.html'));
   await control.locator('#configure').waitFor({ state: 'attached' });
-  // 通过真实学生端申请，避免直接写入其受保护的本地凭据。
-  await control.getByLabel('学校完整名称或关键词').fill('media-admin');
-  await control.getByRole('button', { name: '搜索学校', exact: true }).click();
-  await control.getByLabel('学校', { exact: true }).selectOption({ label: 'media-admin · 四川省成都市' });
-  await control.getByLabel('班级', { exact: true }).selectOption(classroom.id);
-  await control.getByRole('button', { name: '提交接入申请', exact: true }).click();
-  await control.getByText('等待学校管理员批准接入', { exact: true }).waitFor();
-  const devices = (await admin('/devices')).body.devices;
-  const pending = devices[0];
-  await admin('/devices/approval', { deviceIds: [pending.id], replace: false });
-  await until(async () => (await admin('/devices')).body.devices.some((item) => item.id === pending.id && item.online));
+  const {classroomId}=await bindStudent(control,admin,'媒体测试班');
+  const classroom={id:classroomId},endpoint=`/classrooms/${classroomId}/media-sharing`;
+  assert.equal((await admin(endpoint,{camera:false,microphone:false})).status,200);
+  await until(async()=>(await admin('/classrooms')).body.classrooms[0].online);
   assert.equal(await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('/student/index.html')).isVisible()), false);
   await control.locator('#admin-panel').waitFor({ state: 'attached' });
   await until(() => control.locator('#admin-panel').isVisible());
   assert.equal(await control.locator('#admin-actions').isHidden(), true);
   assert.equal(await control.locator('#unbound-exit').isHidden(), true);
-  await control.getByLabel('学校管理员邮箱或用户名', { exact: true }).fill('media-admin');
-  await control.getByLabel('学校管理员密码', { exact: true }).fill('incorrect-password');
-  await control.getByRole('button', { name: '验证管理员身份', exact: true }).click();
-  await control.getByText(/请使用本校学校管理员账号授权/).waitFor();
+  await control.getByLabel('班主任邮箱或用户名', { exact: true }).fill('media-admin');
+  await control.getByLabel('班主任密码', { exact: true }).fill('incorrect-password');
+  await control.getByRole('button', { name: '验证班主任身份', exact: true }).click();
+  await control.getByText(/请使用班主任账号授权/).waitFor();
   assert.equal(await control.locator('#admin-actions').isHidden(), true);
-  await control.getByLabel('学校管理员密码', { exact: true }).fill('school-test-password');
-  await control.getByRole('button', { name: '验证管理员身份', exact: true }).click();
+  await control.getByLabel('班主任密码', { exact: true }).fill('teacher-test-password');
+  await control.getByRole('button', { name: '验证班主任身份', exact: true }).click();
   await control.getByRole('button', { name: '授权退出学生端', exact: true }).waitFor();
   assert.equal(await control.locator('#admin-settings input[type=checkbox]').count(), 0);
   await electron.evaluate(({ BrowserWindow }) => {
@@ -79,13 +69,13 @@ test('独立音轨、后台暂停和恢复视频、媒体切换与管理员退�
     window.close();
   });
   await until(() => control.locator('#admin-actions').isHidden());
-  assert.equal(await control.getByLabel('学校管理员密码', { exact: true }).inputValue(), '');
+  assert.equal(await control.getByLabel('班主任密码', { exact: true }).inputValue(), '');
   assert.equal(await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('/student/index.html')).isVisible()), false);
   assert.deepEqual(await control.evaluate(() => window.student.command('media-permissions')), { microphone: false, camera: false });
   assert.equal(await control.evaluate(async () => { try { await window.student.command('request-exit'); return false; } catch { return true; } }), true);
   assert.equal(await control.evaluate(async () => { try { await navigator.mediaDevices.getUserMedia({ audio: true }); return false; } catch { return true; } }), true);
   const authorize = (action, username = 'media-admin') => control.evaluate(async ({ action, username }) => {
-    try { await window.student.command('admin', { action, username, password: 'school-test-password' }); return true; }
+    try { await window.student.command('admin', { action, username, password: 'teacher-test-password' }); return true; }
     catch { return false; }
   }, { action, username });
   assert.equal(await authorize('permissions'), false);
@@ -195,7 +185,7 @@ test('独立音轨、后台暂停和恢复视频、媒体切换与管理员退�
   await secondViewer.waitForFunction(() => document.querySelector('#screen-video')?.videoWidth > 0 && document.querySelector('#remote-microphone-audio')?.srcObject);
   await waitForSharingTooltip('共享中：麦克风、摄像头 · 2 人');
   await page.locator('#route[data-route=direct]').waitFor();
-  await until(async()=>JSON.stringify((await admin('/diagnostics')).body.devices[0].routes)==='["direct","direct"]');
+  await until(async()=>JSON.stringify((await platform('/diagnostics')).body.devices[0].routes)==='["direct","direct"]');
   const tracksBeforeQuality = await page.evaluate(() => ({ video: document.querySelector('#screen-video').srcObject.id, microphone: document.querySelector('#remote-microphone-audio').srcObject.id }));
   await page.getByLabel('画质', { exact: true }).selectOption('smooth');
   await page.getByText('已应用：流畅 · 目标 30 帧/秒', { exact: true }).waitFor();
@@ -296,9 +286,8 @@ test('独立音轨、后台暂停和恢复视频、媒体切换与管理员退�
   assert.equal(await secondViewer.locator('#screen-video').evaluate((video) => video.videoWidth > 0), true);
   assert.equal(await control.evaluate(() => window.testMediaStreams.some((stream) => stream.getTracks().some((track) => track.readyState === 'live'))), true);
   const management = await context.newPage();
-  await management.goto(origin);
+  await management.goto(origin+'/#class-manage/'+classroomId);
   const setSharing = async (label, value) => {
-    await management.getByText('更多 ⋯', {exact:true}).click();
     await management.getByRole('button', {name:'媒体共享',exact:true}).click();
     await management.getByRole('combobox', {name:label,exact:true}).selectOption(value);
     await management.getByRole('button', {name:'保存共享设置',exact:true}).click();
@@ -320,7 +309,10 @@ test('独立音轨、后台暂停和恢复视频、媒体切换与管理员退�
   assert.deepEqual(await control.evaluate(() => window.student.command('media-permissions')), {camera:false,microphone:false});
   await secondViewer.close();
   await until(() => control.evaluate(() => window.testMediaStreams.every((stream) => stream.getTracks().every((track) => track.readyState === 'ended'))));
-  await waitForSharingTooltip('教室连接学生端 · '+await electron.evaluate(({app})=>app.getVersion()));
+  // The next device-state poll may already have replaced the version tooltip with the idle online status.
+  const idleVersionTooltip='教室连接学生端 · '+await electron.evaluate(({app})=>app.getVersion());
+  await until(()=>electron.evaluate((_modules,versionTooltip)=>
+    [versionTooltip,'教室连接学生端 · 在线'].includes(globalThis.testSharingTooltip),idleVersionTooltip));
   assert.equal(await authorize('exit', 'wrong-admin'), false);
   // 调试器会阻止 app.quit 完成进程退出；在系统退出边界确认授权结果。
   await electron.evaluate(({ app }) => {

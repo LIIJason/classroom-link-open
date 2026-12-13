@@ -18,8 +18,6 @@ export function messageRoutes(database, hub) {
     }
     const device = database.prepare("SELECT id FROM devices WHERE classroom_id = ? AND status = 'approved'").get(classroom.id);
     if (!device || !hub.isOnline(device.id)) throw new HttpError(409, '学生端离线，发送失败，请在线后重新发送');
-    if (content.kind === 'image' && !hub.canDisplayImage(device.id)) throw new HttpError(409, '该学生端版本还不支持接收截图');
-    if (content.displaySeconds && !hub.canTimeImage(device.id)) throw new HttpError(409, '该学生端版本还不支持定时关闭截图，可选择手动关闭后发送');
     hub.assertDeliveryCapacity(device.id, content.audio?.length ?? content.image?.length ?? Buffer.byteLength(content.text));
     const id = randomUUID();
     database.prepare(`INSERT INTO messages (id, classroom_id, device_id, user_id, client_key, kind, text, audio, mime, status, created_at)

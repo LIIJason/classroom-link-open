@@ -6,7 +6,6 @@ const paths={
   image:'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M16 8h1',
   text:'M3 4h18v13H10l-5 4v-4H3z',
   microphone:'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4',
-  schools:'M2 10l10-7 10 7 M4 10v10h16V10 M10 20v-6h4v6',
   releases:'M3 4v6h6 M3 10a9 9 0 1 1 1 7',
   diagnostics:'M2 4h20v14H2z M12 18v3 M8 21h8 M6 11h3l2-3 3 6 2-3h2',
   devices:'M2 4h20v14H2z M12 18v3 M8 21h8',
@@ -42,49 +41,39 @@ export function autoRefresh(current,action,ms=15000){
   }
   setTimeout(tick,ms);
 }
-export function showClasses(shell,classes,user,deletedCount=0){
-  const admin=user.role==='school_admin';
-  const actions=admin?`<a href="#deleted" class="button secondary">已删除班级（${deletedCount}）</a><button id="new-class">＋ 添加班级</button>`:'';
-  shell(admin?'班级管理':'我的班级',user.schoolName,`
-    ${admin?'<form data-action="create-classroom" class="inline-form panel" hidden><label>班级名称<input name="name" required maxlength="60" placeholder="例如 七年级一班"></label><button>添加班级</button></form>':''}
-    <section class="paper">
-      <div class="list-tools"><input id="class-filter" type="search" aria-label="搜索班级" placeholder="搜索班级${admin?'或设备':''}"><div class="tabline"></div></div>
-      <div id="classes"></div><div class="pager"></div>
-    </section>`,actions);
-  if(admin){
-    const form=$('[data-action=create-classroom]');
-    $('#new-class').onclick=()=>{form.hidden=!form.hidden;if(!form.hidden)form.elements.name.focus();};
-    if(!classes.length)$('#new-class').click();
-  }
-  const states={online:'在线',offline:'离线',pending:'待绑定',paused:'已停用'};
-  const state=c=>c.status==='paused'?'paused':c.online?'online':c.deviceId?'offline':'pending';
+export function showClasses(shell,classes,deletedCount=0){
+  const actions=`<a href="#deleted" class="button secondary">已删除班级（${deletedCount}）</a>`;
+  shell('我的班级','管理自己负责的班级，也可进入已获授权的班级。',`<section class="paper">
+    <div class="list-tools"><input id="class-filter" type="search" aria-label="搜索班级" placeholder="搜索班级或设备"><div class="tabline"></div></div>
+    <div id="classes" class="class-tiles"></div><div class="pager"></div>
+  </section>`,actions);
+  const states={online:'在线',offline:'离线',pending:'待绑定'};
+  const state=c=>c.online?'online':c.deviceId?'offline':'pending';
   let filter='all';
   function render(page=1){
     const query=$('#class-filter').value.trim().toLowerCase();
     const found=classes.filter(c=>[c.name,c.deviceName??''].some(v=>v.toLowerCase().includes(query)))
       .sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}));
-    tabs($('.tabline'),[['all','全部 '+found.length],...Object.entries(states).filter(([s])=>admin||s!=='paused').map(([s,l])=>[s,l+' '+found.filter(c=>state(c)===s).length])],filter,s=>{filter=s;render();});
-    const rows=paginate($('.pager'),found.filter(c=>filter==='all'||state(c)===filter),page,render,admin?10:12);
-    $('#classes').className=admin?'':'class-tiles';
-    $('#classes').innerHTML=(!rows.length?'<div class="empty">暂无匹配班级</div>':admin?'<div class="class-row row-head"><span>班级</span><span>绑定设备</span><span>连接状态</span><span>上报版本</span><span>已授权老师</span></div>':'')+
-    rows.map(c=>{
-      const paused=c.status==='paused', name=esc(c.name);
+    tabs($('.tabline'),[['all','全部 '+found.length],...Object.entries(states).map(([s,l])=>[s,l+' '+found.filter(c=>state(c)===s).length])],filter,s=>{filter=s;render();});
+    const rows=paginate($('.pager'),found.filter(c=>filter==='all'||state(c)===filter),page,render,12);
+    $('#classes').innerHTML=rows.map(c=>{
       const label=`<span class="status ${state(c)}">${states[state(c)]}</span>`;
-      if(!admin)return `<a class="class-tile" href="#classroom/${c.id}">${label}<h3>${name}</h3><span>↗</span></a>`;
-      const act=(key,t)=>`<button class="${key==='delete'?'danger':'secondary'} small" data-action="${key}-classroom" data-id="${c.id}" data-name="${name}">${t}</button>`;
-      return `<article class="class-row"><h3>${paused?name:'<a href="#classroom/'+c.id+'">'+name+'</a>'}</h3>
-      <span>${esc(c.deviceName??'—')}</span><span>${label}</span><span>${esc(c.version??'—')}</span><span>${c.teacherCount} 人</span>
-      <details name="class-menu"><summary>更多 ⋯</summary><div class="pop"><button class="secondary small" data-action="classroom-media" data-id="${c.id}" data-name="${name}" data-camera="${c.shareCamera ?? ''}" data-microphone="${c.shareMicrophone ?? ''}" data-allow-calls="${c.allowCalls === 1}">媒体共享</button>${act('rename','重命名')}${paused?act('resume','恢复使用'):act('pause','停用')}${act('delete','删除班级')}</div></details></article>`;
-    }).join('');
+      const name=esc(c.name);
+      return `<article class="class-tile"><div class="class-tile-status">${label}${c.pendingTakeover?'<span class="status pending">待接管</span>':''}</div><h3><a href="#classroom/${c.id}">${name}</a></h3>
+        <p>${esc(c.deviceName ?? '等待设备扫码')} · ${c.isOwner?'班主任':'科任老师'}</p>
+        <div class="actions"><a class="button class-enter" href="#classroom/${c.id}" aria-label="进入班级：${name}">进入班级</a>
+        ${c.isOwner?`<a class="button secondary" href="#class-manage/${c.id}">管理班级</a>`:''}</div></article>`;
+    }).join('') || '<div class="empty">暂无匹配班级</div>';
   }
   $('#class-filter').oninput=()=>render();render();
 }
+
 export function showViewer(root,brand,user,c,classes){
   const name=esc(c.name);
-  const canCall=['school_admin','teacher'].includes(user.role);
-  root.innerHTML=`<div class="watch-head">${brand}<span>${esc(user.schoolName)}</span><a href="#security">${esc(user.name)}</a></div>
+  const canCall=user.role==='teacher';
+  root.innerHTML=`<div class="watch-head">${brand}<a href="#security">${esc(user.name)}</a></div>
   <main class="watch-main">
-    <header class="between"><div><small>${esc(user.schoolName)}</small>
+    <header class="between"><div>
     <select id="switch-class" aria-label="切换班级">${classes.filter(x=>x.status==='active').map(x=>`<option value="${x.id}" ${c.id===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div>
     <a class="button secondary" href="#">结束观看</a></header>
     <div class="watch-grid"><section class="viewer">

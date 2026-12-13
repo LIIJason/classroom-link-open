@@ -1,0 +1,136 @@
+.redesign-shell,.redesign-auth,.redesign-public{--ink:#18302b;--muted:#526761;--green:#126653;--line:#dce5df;--mint:#e5f1e9;background:#f2f5f1;color:var(--ink)}
+.redesign-shell{grid-template-columns:225px minmax(0,1fr)}
+.redesign-shell .sidebar{background:#102a26;padding:27px 16px;gap:17px}
+.redesign-shell .sidebar .brand,.redesign-shell .scope{margin-left:9px}
+.redesign-shell .sidebar nav{gap:4px}
+.redesign-shell .sidebar nav a{min-height:42px;padding:9px 11px;border-radius:8px;font-size:14px}
+.redesign-shell .sidebar nav a:hover,.redesign-shell .sidebar nav a.active{background:#285246;color:white}
+.redesign-shell .sidebar nav a.active{box-shadow:inset 3px 0 #c7efd0}
+.redesign-shell .workspace{padding:0;max-width:none}
+.workspace-bar,.public-bar{display:flex;gap:12px;min-height:60px;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);color:var(--muted)}
+.workspace-bar{padding:0 clamp(20px,2.75vw,36px);background:#fcfdfb;font-size:13px}
+.workspace-body{max-width:1300px;margin:auto;padding:28px clamp(20px,2.75vw,36px) 40px;min-width:0}
+.workspace-body .page-heading{margin:0 0 22px;align-items:flex-start;gap:12px}
+.workspace-body .page-heading h1{font-size:clamp(27px,3vw,36px);line-height:1.2}
+.workspace-body .page-heading p{margin-top:6px}
+.workspace-bar .mobile-brand{display:none}
+.redesign-shell .account{margin-top:auto;gap:8px;align-items:flex-start}
+.redesign-shell .panel,.redesign-shell .paper,.redesign-public .panel,.redesign-public .paper{border-radius:12px;box-shadow:0 2px 4px #122f2610}
+.redesign-shell .panel{padding:clamp(15px,2vw,22px);margin:0 0 14px}
+.redesign-shell .panel h2{line-height:1.35;margin-bottom:13px}
+.redesign-shell .workspace :is(button,.button),.redesign-auth :is(button,.button),.redesign-public :is(button,.button),.dashboard-dialog button{min-height:42px;padding:8px 14px;border-radius:9px}
+.redesign-shell .workspace .tabline button{background:transparent;padding-inline:8px;border-radius:0}
+.redesign-shell .list-tools{flex-direction:row;justify-content:space-between;gap:10px;padding:15px 17px}
+.redesign-shell .list-tools .tabline{order:-1}
+.redesign-shell .list-tools input{max-width:none}
+.redesign-shell .tabline{gap:6px;max-width:100%;overflow:auto}
+.redesign-shell .tabline button{white-space:nowrap}
+.redesign-shell .workspace .device-row{border-radius:0;padding:13px 17px}
+.redesign-shell .row-head{background:#f5f8f5;color:#52675c}
+.redesign-shell .class-tiles{padding:10px 17px 18px}
+.redesign-shell .class-tile{background:white;padding:16px;border-radius:10px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.redesign-shell .class-tile:hover{background:#f6faf6}
+.redesign-shell .class-tile h3,.redesign-shell .class-tile p{margin:0}
+.redesign-shell .class-tile h3 a{color:var(--ink);text-decoration:none}
+.redesign-shell .class-enter{background:var(--mint);color:var(--green)}
+.redesign-shell .class-tile .actions{margin-top:auto}
+.class-tile-status{display:flex;flex-wrap:wrap;gap:7px}
+.redesign-shell .status,.redesign-shell .route{border-radius:999px}
+.redesign-shell .status.blocked{background:#fae8e9;color:#8c3137;padding:4px 10px}
+.redesign-shell .release-hero,.redesign-shell .routebox{background:#173f34;color:white}
+.dashboard-split{display:grid;align-items:start;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:15px;min-width:0}
+.dashboard-split>*{min-width:0}
+.dashboard-tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:0 0 16px;flex-wrap:wrap}
+.dashboard-tabs a{border-bottom:2px solid transparent;text-decoration:none;padding:8px 12px;color:var(--muted);font-size:14px}
+.dashboard-tabs a[aria-current=page]{color:var(--green);border-color:var(--green);font-weight:650}
+.account-row,.settings-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:13px 0}
+.account-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;padding-inline:17px}
+.account-row div,.settings-row div{overflow-wrap:anywhere}
+.account-row small{display:block}
+.account-list .list-tools{justify-content:flex-start;align-items:end}
+.account-list .list-tools label:first-child{flex:1;min-width:160px}
+#teacher-list-status{padding:12px 17px}
+.dashboard-callout{background:#eff7ef;border:1px solid #cce1d2;border-radius:9px;padding:13px 15px}
+.dashboard-callout p:last-child,.email-benefit p:last-child{margin-bottom:0}
+.email-benefit{margin-bottom:14px}
+.email-benefit:last-child{margin-bottom:0}
+.email-benefit h3{margin-bottom:3px}
+#account-email-panel form{display:grid;gap:12px;margin-top:15px}
+#account-email-panel form .actions{margin-top:3px}
+.redesign-shell .dashboard-form{display:grid;gap:12px}
+.watch-limit-field{display:grid;gap:7px;min-width:0}
+.redesign-shell .release-layout:has([data-release-version]:not([hidden])){display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 13px;align-items:start}
+.redesign-shell .release-layout>.release-hero,.redesign-shell .release-layout>details{grid-column:1/-1}
+.redesign-shell .release-layout [data-release-version]{grid-column:2;grid-row:2}
+.redesign-shell .release-layout .release-progress{grid-column:1;grid-row:2}
+.redesign-shell .release-layout .form-grid{gap:8px}
+.membership-tabs+.dashboard-split .panel form:not([data-membership=classroom-invitation]){margin-top:10px}
+.membership-tabs+.dashboard-split form label{margin:8px 0}
+.membership-tabs+.dashboard-split .classroom-card{padding:11px 0}
+#classroom-invitation-qr{width:min(180px,100%);height:auto;border:1px solid var(--line);border-radius:8px}
+.redesign-shell .danger-zone{border-color:#ead0d2}
+.redesign-shell .danger-zone h2,.dashboard-dialog button.danger{color:#8c3137}
+.dashboard-dialog button[type=submit].danger{background:#a0313c;color:white;border-color:#a0313c}
+.dashboard-dialog{border-radius:12px}
+.dashboard-dialog .actions{justify-content:flex-end}
+.dashboard-dialog h2,.dashboard-dialog p{margin:0}
+.ban-classroom{min-width:0;border:1px solid #dce5df;border-radius:9px;padding:10px 12px}
+.ban-classroom legend{font-weight:650;overflow-wrap:anywhere}
+.ban-classroom label{margin-top:9px}
+.ban-classroom .reclaim-warning{color:#8c3137;margin-top:7px}
+.redesign-auth{min-height:100dvh;padding:0 24px 34px}
+.public-bar{max-width:1080px;margin:auto}
+.public-bar .public-links{gap:12px}
+.redesign-auth .auth-layout{width:min(1050px,100%);margin:26px auto 0;min-height:0;border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:0 16px 52px #173b2b13}
+.redesign-auth .auth-story{justify-content:flex-end;min-height:480px;background:linear-gradient(180deg,transparent 24%,#102a26 96%),url('/classroom.jpg') center/cover;padding:30px}
+.redesign-auth .auth-story h2{font-size:29px;margin-bottom:8px}
+.redesign-auth .auth-story p{color:#e7f3ec;margin-bottom:0}
+.redesign-auth .auth-panel{padding:clamp(24px,4vw,44px)}
+.redesign-auth .auth-card h1{margin-bottom:16px}
+.redesign-auth .auth-card form{gap:13px}
+.redesign-auth .auth-card input{padding:10px 12px}
+.redesign-auth .auth-links{margin-bottom:0;padding-bottom:0;border:0}
+.redesign-auth .home-support{max-width:1050px;width:100%;padding:22px 0 0}
+.redesign-auth .home-support h2{font-size:17px}
+.redesign-public .public-content{width:min(1050px,100% - 36px);margin:24px auto 40px}
+.redesign-public .public-hero{background:#173f34;color:white;border-radius:14px;padding:clamp(19px,4vw,32px);margin:0 0 16px}
+.redesign-public .public-hero p{color:#d8ecdf;margin:5px 0 0}
+.redesign-public .support-main h1{text-align:start;margin:0}
+.redesign-public .guide-hero{background:linear-gradient(120deg,#102d26,#235044);padding-block:32px 53px}
+.redesign-public .guide-header,.redesign-public .support-header{background:#fcfdfb}
+.redesign-public #download-list .panel{padding:19px;margin-bottom:12px}
+.redesign-public .capacity-controls{background:white;border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
+.redesign-public .capacity-controls>label{flex:1 1 180px}
+@media(max-width:960px){
+  .redesign-shell .release-layout:has([data-release-version]:not([hidden])){display:block}
+  .redesign-shell{display:block}
+  .redesign-shell .sidebar{display:none;height:auto;position:static}
+  .redesign-shell.menu-open .sidebar{display:grid;position:absolute;inset:60px 0 auto;max-height:calc(100dvh - 60px);z-index:5;box-shadow:0 8px 22px #122f2633}
+  .redesign-shell.menu-open .sidebar nav,.redesign-shell.menu-open .account{display:flex;flex-wrap:wrap}
+  .redesign-shell .workspace-bar>span{display:none}
+  .redesign-shell .workspace-bar .mobile-brand{display:block}
+  .redesign-shell #menu{display:flex;background:var(--mint);color:var(--green)}
+  .workspace-bar .brand{font-size:16px}
+  .workspace-bar .brand .brand-mark{width:29px;height:29px}
+  .workspace-bar .brand-mark::before,.workspace-bar .brand-mark::after{scale:.8;transform-origin:top left}
+}
+@media(max-width:670px){
+  .workspace-body{padding:18px 14px 28px}
+  .workspace-bar{padding-inline:14px;min-height:56px}
+  .dashboard-split{grid-template-columns:minmax(0,1fr);gap:12px}
+  .workspace-body .page-heading{margin-bottom:15px}
+  .redesign-shell .list-tools{padding:12px}
+  .redesign-shell .list-tools input{font-size:16px}
+  .redesign-shell .workspace .device-row{padding:12px}
+  .redesign-shell .class-tiles{padding:10px 12px 14px}
+  .redesign-shell .workspace :is(button,.button),.redesign-auth button,.redesign-public :is(button,.button),.dashboard-dialog button{min-height:44px}
+  .redesign-shell .workspace .actions .text-btn{padding-inline:0}
+  .account-row{padding-inline:12px;grid-template-columns:minmax(0,1fr) auto}
+  .account-row button{grid-column:2}
+  .redesign-auth{padding-inline:14px}
+  .redesign-auth .auth-story{display:none}
+  .redesign-auth .auth-layout{grid-template-rows:auto;margin-top:15px}
+  .redesign-auth .public-bar .brand{font-size:17px}
+  .redesign-auth .public-links{gap:7px;font-size:13px}
+  .dashboard-dialog .actions button{flex:1}
+}

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
-import { setup } from './helpers.js';
+import { setup, createClassroomInvitation, joinClassroom } from './helpers.js';
 
 async function connect(t, origin, headers) {
   const socket = new WebSocket(origin.replace('http:', 'ws:') + '/socket', { headers });
@@ -34,14 +34,74 @@ async function connect(t, origin, headers) {
   };
 }
 
+test('总观看和中继分别限流，满额仍可直连，调低后保留现有中继',async t=>{
+  const stun='stun:127.0.0.1:3478',turn='turn:127.0.0.1:3478';
+  const {teacher,pairDevice,platform,origin}=await setup(t,{stunUrl:stun,turnUrls:[turn],turnSecret:'relay-limit-test'});
+  const owner=await teacher('relay-limit-owner');
+  const {classroomId,token}=await pairDevice(owner,{name:'观看限流测试班'});
+  const student=await connect(t,origin,{Authorization:'Bearer '+token});
+  const viewer=()=>connect(t,origin,{Cookie:owner.cookie,Origin:origin});
+  const send=(connection,message)=>connection.socket.send(JSON.stringify(message));
+  const path='/server-protection/watch-limit';
+  assert.equal((await platform('/server-protection')).body.maxRelayWatches,null);
+  assert.equal((await owner(path,{maxWatches:3,maxRelayWatches:1})).status,403);
+  assert.equal((await platform(path,{maxRelayWatches:-1})).status,400);
+  assert.equal((await platform(path,{maxRelayWatches:1.5})).status,400);
+  assert.equal((await platform(path,{maxWatches:3,maxRelayWatches:1})).status,200);
+  async function start(ws){
+    send(ws,{type:'watch',classroomId});
+    const result=await ws.next('watch-start');
+    assert.equal((await student.next('watch-start')).watchId,result.watchId);
+    return result;
+  }
+  const reportRoute=async(ws,watchId,route)=>{
+    send(ws,{type:'watch-route',watchId,route});
+    send(ws,{type:'quality',watchId,quality:'auto'});
+    await student.next('quality');
+  };
+  const hasTurn=result=>result.iceServers.some(server=>server.urls.includes(turn));
+  const first=await viewer(),second=await viewer(),third=await viewer(),fourth=await viewer();
+  const a=await start(first);
+  assert.equal(hasTurn(a),true);
+  const b=await start(second);
+  assert.deepEqual(b.iceServers,[{urls:stun}]);
+  assert.equal(b.directExtra,true);
+  const relayCandidate={candidate:'candidate:1 1 udp 1 192.0.2.1 12345 typ relay'};
+  const hostCandidate={candidate:'candidate:2 1 udp 1 192.0.2.2 12345 typ host'};
+  send(second,{type:'signal',watchId:b.watchId,candidate:relayCandidate});
+  send(second,{type:'signal',watchId:b.watchId,candidate:hostCandidate});
+  assert.deepEqual((await student.next('signal')).candidate,hostCandidate);
+  await reportRoute(second,b.watchId,'direct');
+  await reportRoute(first,a.watchId,'direct');
+
+  const c=await start(third);
+  assert.equal(hasTurn(c),true);
+  await reportRoute(third,c.watchId,'relay');
+  assert.equal((await platform('/server-protection')).body.relayWatches,1);
+  send(fourth,{type:'watch',classroomId});
+  assert.match((await fourth.next('error')).message,/观看人数已达保护上限/);
+  send(first,{type:'watch-route',watchId:a.watchId,route:'relay'});
+  assert.match((await first.next('watch-end')).message,/中继观看已达上限/);
+  assert.equal((await student.next('watch-end')).watchId,a.watchId);
+
+  const lowered=(await platform(path,{maxRelayWatches:0})).body;
+  assert.equal(lowered.maxWatches,3);
+  assert.equal(lowered.relayWatches,1);
+  assert.equal((await platform(path,{maxWatches:4})).body.maxRelayWatches,0);
+  const d=await start(fourth);
+  assert.equal(hasTurn(d),false);
+  await reportRoute(third,c.watchId,'direct');
+  assert.equal((await platform('/server-protection')).body.relayWatches,0);
+  assert.equal((await platform(path,{maxRelayWatches:null})).body.maxRelayWatches,null);
+  assert.equal(hasTurn(await start(await viewer())),true);
+});
+
 test('双画面仅给直连会话开第二路，过滤中继候选且退回中继时保留单画面信令', async t => {
   const stunUrl='stun:127.0.0.1:3478';
-  const {school, client, origin}=await setup(t,{stunUrl,turnUrls:['turn:127.0.0.1:3478'],turnSecret:'direct-extra-test'});
-  const admin=await school('direct-extra-school');
-  const schoolId=(await admin('/me')).body.user.schoolId;
-  const classroomId=(await admin('/classrooms',{name:'双画面测试班'})).body.id;
-  const device=(await client()('/devices/apply',{schoolId,classroomId,name:'测试学生端'})).body;
-  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+  const {teacher:registerTeacher,pairDevice, client, origin}=await setup(t,{stunUrl,turnUrls:['turn:127.0.0.1:3478'],turnSecret:'direct-extra-test'});
+  const admin=await registerTeacher('direct-extra-school');
+  const device=await pairDevice(admin,{name:'双画面测试班'});
+  const {classroomId}=device;
   const endpoint=await connect(t,origin,{Authorization:`Bearer ${device.token}`});
   const viewer=await connect(t,origin,{Cookie:admin.cookie,Origin:origin});
   const send=(target,message)=>target.socket.send(JSON.stringify(message));
@@ -73,33 +133,27 @@ test('双画面仅给直连会话开第二路，过滤中继候选且退回中�
   assert.deepEqual(await endpoint.next('signal'),{type:'signal',watchId,candidate:{candidate:relay}});
 });
 
-test('本校管理员可分开撤销摄像头和麦克风，旧学生端也受平台限制', async t => {
-  const {school, client, origin, platform}=await setup(t, {
+test('班主任可分开撤销摄像头和麦克风，旧学生端也受平台限制', async t => {
+  const {teacher:registerTeacher,pairDevice, client, origin, platform}=await setup(t, {
     stunUrl:'stun:127.0.0.1:3478',turnUrls:['turn:127.0.0.1:3478'],turnSecret:'test-turn-key',
   });
-  const admin=await school('media-sharing-school');
-  const foreign=await school('media-sharing-foreign-school');
-  const schoolId=(await admin('/me')).body.user.schoolId;
-  const classroomId=(await admin('/classrooms',{name:'媒体共享测试班'})).body.id;
-  const otherClass=(await admin('/classrooms',{name:'未改动的测试班'})).body.id;
+  const admin=await registerTeacher('media-sharing-school');
+  const foreign=await registerTeacher('media-sharing-foreign-school');
+  const device=await pairDevice(admin,{name:'媒体共享测试班'});
+  const {classroomId}=device;
+  const {classroomId:otherClass}=await pairDevice(admin,{name:'未改动的测试班'});
   const change=`/classrooms/${classroomId}/media-sharing`;
   assert.equal((await foreign(change,{camera:true})).status,404);
   assert.equal((await platform(change,{camera:true})).status,403);
   assert.equal((await client()(change,{camera:true})).status,401);
   assert.equal((await admin(change,{camera:'true'})).status,400);
-  const invite=(await admin('/school/invite')).body.token;
-  const teacher=client(), credentials={username:'media-sharing-teacher',password:'teacher-test-password'};
-  const {userId}=(await teacher('/teachers/register',{inviteToken:invite,...credentials,name:'媒体测试老师'})).body;
-  assert.equal((await admin(`/teachers/${userId}/authorization`,{active:true,classroomIds:[otherClass]})).status,200);
-  assert.equal((await teacher('/login',credentials)).status,200);
-  assert.equal((await teacher(change,{camera:true})).status,403);
+  const teacher=await registerTeacher('media-sharing-teacher');
+  assert.equal((await teacher(change,{camera:true})).status,404);
   const ungranted=await connect(t,origin,{Cookie:teacher.cookie,Origin:origin});
   const send=(target,message)=>target.socket.send(JSON.stringify(message));
   send(ungranted,{type:'watch',classroomId});
   assert.match((await ungranted.next('error')).message,/尚未获得/);
 
-  const device=(await client()('/devices/apply',{schoolId,classroomId,name:'媒体测试学生端'})).body;
-  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
   const endpoint=await connect(t,origin,{Authorization:`Bearer ${device.token}`});
   assert.deepEqual((await endpoint.next('ready')).mediaSharing,{camera:true,microphone:true});
   const viewer=await connect(t,origin,{Cookie:admin.cookie,Origin:origin});
@@ -137,8 +191,8 @@ test('本校管理员可分开撤销摄像头和麦克风，旧学生端也受�
   assert.match((await listener.next('error')).message,/已关闭.*麦克风/);
   send(endpoint,deviceList);
   assert.equal((await viewer.next('media-devices')).microphoneAllowed,false);
-  const classes=(await admin('/classrooms')).body.classrooms;
-  assert.deepEqual(classes.filter(room=>room.id===otherClass).map(room=>[room.shareCamera,room.shareMicrophone,room.allowCalls]),[[1,1,0]]);
+  const {room}= (await admin('/classroom-memberships/'+otherClass)).body;
+  assert.deepEqual([room.shareCamera,room.shareMicrophone,room.allowCalls],[1,1,1]);
   assert.equal((await admin(change,{camera:null})).status,200);
   assert.deepEqual((await endpoint.next('media-sharing')).mediaSharing,{camera:null,microphone:false});
 
@@ -155,47 +209,42 @@ test('本校管理员可分开撤销摄像头和麦克风，旧学生端也受�
   assert.deepEqual((await listener.next('signal')).candidate,directCandidate);
 });
 
-test('通话受班级、设备和学校授权约束，撤销或换绑后结束', async t => {
-  const {school,client,origin}=await setup(t,{stunUrl:'stun:127.0.0.1:3478',turnUrls:['turn:127.0.0.1:3478'],turnSecret:'test-turn-key'});
-  const admin=await school('call-policy-school');
-  const schoolId=(await admin('/me')).body.user.schoolId;
-  const {id:classroomId}=(await admin('/classrooms',{name:'通话政策测试班'})).body;
-  const {token:inviteToken}=(await admin('/school/invite')).body;
-  const teacher=client(), credentials={username:'call-policy-teacher',password:'teacher-test-password'};
-  const {userId}=(await teacher('/teachers/register',{inviteToken,...credentials,name:'通话测试老师'})).body;
-  const grant=classroomIds=>admin(`/teachers/${userId}/authorization`,{active:true,classroomIds});
-  await grant([]);
-  await teacher('/login',credentials);
-  const device=(await client()('/devices/apply',{schoolId,classroomId,name:'通话测试学生端'})).body;
-  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+test('通话受班级、设备和媒体授权约束，撤销或换绑后结束', async t => {
+  const {teacher:registerTeacher,pairDevice,client,origin}=await setup(t,{stunUrl:'stun:127.0.0.1:3478',turnUrls:['turn:127.0.0.1:3478'],turnSecret:'test-turn-key'});
+  const admin=await registerTeacher('call-policy-school');
+  const device=await pairDevice(admin,{name:'通话政策测试班'});
+  const {classroomId}=device;
+  const teacher=await registerTeacher('call-policy-teacher');
   const endpoint=await connect(t,origin,{Authorization:`Bearer ${device.token}`});
-  assert.equal((await endpoint.next('ready')).classroomCalls,true);
+  await endpoint.next('ready');
   const headers=()=>({Cookie:teacher.cookie,Origin:origin});
   const send=(target,message)=>target.socket.send(JSON.stringify(message));
   const dial=(target,mode='voice')=>send(target,{type:'call-request',classroomId,mode});
   const denied=await connect(t,origin,headers());
   dial(denied);
   assert.match((await denied.next('call-error')).message,/尚未获得/);
-  await grant([classroomId]);
-  await teacher('/login',credentials);
+  const memberships='/classroom-memberships/'+classroomId;
+  assert.equal((await joinClassroom(teacher,await createClassroomInvitation(admin,memberships))).status,200);
+  assert.equal((await admin(memberships+'/join-decision',{userId:teacher.userId,decision:'approved'})).status,200);
   const administrator=await connect(t,origin,{Cookie:admin.cookie,Origin:origin});
+  const media=values=>admin(`/classrooms/${classroomId}/media-sharing`,values);
+  assert.equal((await media({allowCalls:false})).status,200);
   dial(administrator);
   assert.match((await administrator.next('call-error')).message,/尚未.*开启通话/);
   const caller=await connect(t,origin,headers()), secondTab=await connect(t,origin,headers());
   dial(caller);
   assert.match((await caller.next('call-error')).message,/尚未.*开启通话/);
-  const media=values=>admin(`/classrooms/${classroomId}/media-sharing`,values);
-  assert.equal((await teacher(`/classrooms/${classroomId}/media-sharing`,{allowCalls:true})).status,403);
+  assert.equal((await teacher(`/classrooms/${classroomId}/media-sharing`,{allowCalls:true})).status,404);
   assert.equal((await media({allowCalls:true,microphone:true,camera:false})).status,200);
   dial(caller);
-  assert.match((await caller.next('call-error')).message,/学生端需要更新/);
+  assert.match((await caller.next('call-error')).message,/学生端尚未就绪/);
   send(endpoint,{type:'call-ready',microphone:true,camera:true});
   send(endpoint,{type:'call-ready',microphone:'invalid',camera:true});
   await endpoint.next('call-error');
-  const foreignAdmin=await school('foreign-call-policy-school');
+  const foreignAdmin=await registerTeacher('foreign-call-policy-school');
   const foreignCaller=await connect(t,origin,{Cookie:foreignAdmin.cookie,Origin:origin});
   dial(foreignCaller);
-  assert.equal((await foreignCaller.next('call-error')).message,'班级不存在');
+  assert.equal((await foreignCaller.next('call-error')).message,'班级不存在或尚未获得授权');
   dial(caller,'video');
   assert.match((await caller.next('call-error')).message,/未开启.*摄像头/);
   async function begin(mode){
@@ -206,7 +255,7 @@ test('通话受班级、设备和学校授权约束，撤销或换绑后结束',
     assert.equal(relay.credential,createHmac('sha1','test-turn-key').update(relay.username).digest('base64'));
     send(caller,{type:'call-open',callId});
     const start=await endpoint.next('call-start');
-    assert.deepEqual([start.callId,start.mode,start.teacherName],[callId,mode,'通话测试老师']);
+    assert.deepEqual([start.callId,start.mode,start.teacherName],[callId,mode,'call-policy-teacher']);
     assert.deepEqual(start.iceServers.map(server=>server.urls),iceServers.map(server=>server.urls));
     send(endpoint,{type:'call-accept',callId});
     assert.equal((await caller.next('call-accept')).callId,callId);
@@ -240,18 +289,15 @@ test('通话受班级、设备和学校授权约束，撤销或换绑后结束',
   await endpoint.next('call-end');
   assert.equal((await media({allowCalls:true})).status,200);
   const finalCall=await begin('voice');
-  const replacement=(await client()('/devices/apply',{schoolId,classroomId,name:'替换测试学生端'})).body;
-  assert.equal((await admin('/devices/approval',{deviceIds:[replacement.id],replace:true})).status,200);
+  await pairDevice(admin,{classroomId:classroomId,replace:true,deviceName:'替换测试学生端'});
   assert.equal((await caller.next('call-end')).callId,finalCall);
 });
 
 test('后台状态只控制当前观看会话，暂停期间不启动第二路', async t => {
-  const {school,client,origin}=await setup(t);
-  const admin=await school('watch-visibility-school');
-  const schoolId=(await admin('/me')).body.user.schoolId;
-  const classroomId=(await admin('/classrooms',{name:'后台观看测试班'})).body.id;
-  const device=(await client()('/devices/apply',{schoolId,classroomId,name:'后台观看测试设备'})).body;
-  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+  const {teacher:registerTeacher,pairDevice,client,origin}=await setup(t);
+  const admin=await registerTeacher('watch-visibility-school');
+  const device=await pairDevice(admin,{name:'后台观看测试班'});
+  const {classroomId}=device;
   const endpoint=await connect(t,origin,{Authorization:`Bearer ${device.token}`});
   const headers={Cookie:admin.cookie,Origin:origin};
   const viewer=await connect(t,origin,headers), other=await connect(t,origin,headers);
@@ -292,12 +338,10 @@ test('后台状态只控制当前观看会话，暂停期间不启动第二路',
 });
 
 test('麦克风来源仅在已授权观看会话内切换，学生端关闭共享时拒绝切换', async t=>{
-  const {school,client,origin}=await setup(t);
-  const admin=await school('microphone-school');
-  const schoolId=(await admin('/me')).body.user.schoolId;
-  const classroomId=(await admin('/classrooms',{name:'麦克风测试班'})).body.id;
-  const device=(await client()('/devices/apply',{schoolId,classroomId,name:'测试设备'})).body;
-  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+  const {teacher:registerTeacher,pairDevice,client,origin}=await setup(t);
+  const admin=await registerTeacher('microphone-school');
+  const device=await pairDevice(admin,{name:'麦克风测试班'});
+  const {classroomId}=device;
   const endpoint=await connect(t,origin,{Authorization:`Bearer ${device.token}`});
   const headers={Cookie:admin.cookie,Origin:origin};
   const viewer=await connect(t,origin,headers), other=await connect(t,origin,headers);
@@ -326,12 +370,10 @@ test('麦克风来源仅在已授权观看会话内切换，学生端关闭共�
 
 test('服务器保护降低现有画质、限制新观看，通知仍可投递；恢复保留老师选择', async t => {
   let reading = { cpu: .1, memoryAvailable: 600 * 1024 ** 2, outboundMbps: 20, lagMs: 0 };
-  const { school, client, platform, origin } = await setup(t, { loadGuard: { sample: async () => reading, intervalMs: 10 } });
-  const administrator = await school('guard-school', '保护学校');
-  const classroom = (await administrator('/classrooms', { name: '一班' })).body;
-  const schoolId = (await administrator('/me')).body.user.schoolId;
-  const device = (await client()('/devices/apply', { schoolId, classroomId: classroom.id, name: '学生端' })).body;
-  await administrator('/devices/approval', { deviceIds: [device.id], replace: false });
+  const { teacher:registerTeacher,pairDevice, client, platform, origin } = await setup(t, { loadGuard: { sample: async () => reading, intervalMs: 10 } });
+  const administrator = await registerTeacher('guard-school');
+  const device=await pairDevice(administrator,{name:'一班'});
+  const classroom={id:device.classroomId};
   const endpoint = await connect(t, origin, { Authorization: `Bearer ${device.token}` });
   const viewer = await connect(t, origin, { Cookie: administrator.cookie, Origin: origin });
   viewer.socket.send(JSON.stringify({ type: 'watch', classroomId: classroom.id, media: { source: 'screen', systemAudio: true, microphone: false, quality: 'high' } }));
@@ -356,14 +398,13 @@ test('服务器保护降低现有画质、限制新观看，通知仍可投递�
   assert.equal((await endpoint.next('quality')).quality, 'standard');
   assert.equal((await platform('/server-protection')).body.level, 'normal');
 });
-test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断开后清除',async t=>{
-  const {origin,school,platform,client}=await setup(t);
-  const admin=await school('route-one','成都市第一实验学校');
-  const other=await school('route-two','成都市第二实验学校');
-  const schoolId=(await admin('/me')).body.user.schoolId;
-  const classroomId=(await admin('/classrooms',{name:'七年级一班'})).body.id;
-  const device=(await client()('/devices/apply',{schoolId,classroomId,name:'教学一体机'})).body;
-  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+test('同班直连与中继逐路统计，设备诊断拒绝越权访问，断开后清除',async t=>{
+  const {application,origin,teacher:registerTeacher,pairDevice,platform}=await setup(t);
+  const admin=await registerTeacher('route-one');
+  const other=await registerTeacher('route-two');
+  const device=await pairDevice(admin,{name:'七年级一班'});
+  const {classroomId}=device;
+  application.database.prepare('UPDATE classrooms SET max_watches=2 WHERE id=?').run(classroomId);
   const student=await connect(t,origin,{Authorization:'Bearer '+device.token});
   const send=(ws,msg)=>ws.socket.send(JSON.stringify(msg));
   async function start(route){
@@ -379,21 +420,17 @@ test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断�
   assert.equal((await admin('/server-protection/watch-limit',{maxWatches:null})).status,403);
   assert.equal((await platform('/server-protection/watch-limit',{maxWatches:0})).status,400);
   assert.equal((await platform('/server-protection/watch-limit',{maxWatches:null})).body.maxWatches,null);
-  const changeSchool = maxWatches => platform('/platform/schools/'+schoolId+'/manage',{
-    action:'limits',reason:'测试观看上限',maxClasses:100,maxDevices:100,maxWatches,
-  });
-  assert.equal((await changeSchool(6000)).status,200);
-  assert.equal((await changeSchool(null)).status,200);
-  assert.equal((await platform('/platform/schools')).body.schools.find(s=>s.id===schoolId).maxWatches,null);
   const a=await start('direct'), b=await start('relay');
-  assert.equal((await platform('/server-protection/watch-limit',{maxWatches:1})).body.watches,2);
   const blocked=await connect(t,origin,{Cookie:admin.cookie,Origin:origin});
   send(blocked,{type:'watch',classroomId});
+  assert.match((await blocked.next('error')).message,/本班同时观看数量已达限额/);
+  assert.equal((await platform('/server-protection/watch-limit',{maxWatches:1})).body.watches,2);
+  send(blocked,{type:'watch',classroomId});
   assert.match((await blocked.next('error')).message,/保护上限/);
-  const audit = (await admin('/watch-audit')).body.records;
+  const audit = (await platform('/watch-audit')).body.records;
   assert.equal(audit.length,4);
-  assert.equal((await other('/watch-audit?schoolId='+schoolId)).body.total,0);
-  assert.equal((await platform('/watch-audit?schoolId='+schoolId)).body.total,4);
+  assert.equal((await other('/watch-audit')).status,403);
+  assert.equal((await platform('/watch-audit')).body.total,4);
   assert.equal(JSON.parse(audit.find(row=>row.action==='watch-requested').detail).classroom,'七年级一班');
   assert.equal(audit[0].actor,'route-one');
   const foreign=await connect(t,origin,{Cookie:other.cookie,Origin:origin});
@@ -403,9 +440,8 @@ test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断�
   assert.match((await b.ws.next('error')).message,/无效/);
   const routes=async account=>(await account('/diagnostics')).body.devices[0].routes;
   assert.deepEqual(await routes(platform),['direct','relay']);
-  assert.deepEqual(await routes(admin),['direct','relay']);
-  assert.deepEqual((await other('/diagnostics')).body.devices,[]);
-  assert.equal((await other('/diagnostics')).body.schools.length,1);
+  assert.equal((await admin('/diagnostics')).status,403);
+  assert.equal((await other('/diagnostics')).status,403);
 
   send(student,{type:'media-devices',watchId:b.watchId,directProbe:true,cameraAllowed:false,microphoneAllowed:false,cameras:[]});
   await b.ws.next('media-devices');
@@ -418,10 +454,10 @@ test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断�
   assert.match((await foreignProbe.next('error')).message,/无权/);
   send(b.ws,{type:'watch-probe',action:'cancel',watchId:b.watchId,probeId,reason:'connectivity-failed',address:'2001:db8::1'});
   assert.deepEqual(await student.next('watch-probe'),{type:'watch-probe',action:'cancel',watchId:b.watchId,probeId});
-  const probeReport=(await admin('/diagnostics')).body.devices[0].directProbe;
+  const probeReport=(await platform('/diagnostics')).body.devices[0].directProbe;
   assert.deepEqual(probeReport,{result:'connectivity-failed',at:probeReport.at});
-  assert.deepEqual(await routes(admin),['direct','relay']);
-  assert.deepEqual((await admin(`/diagnostics/${device.id}/export`)).body.directProbe,probeReport);
+  assert.deepEqual(await routes(platform),['direct','relay']);
+  assert.deepEqual((await platform(`/diagnostics/${device.id}/export`)).body.directProbe,probeReport);
   const report = await fetch(origin+'/api/devices/heartbeat',{
     method:'POST',headers:{Authorization:'Bearer '+device.token,'Content-Type':'application/json','X-Classroom-Request':'1'},
     body:JSON.stringify({version:'0.4.0',os:'Windows 11',arch:'x64',microphoneAllowed:false,cameraAllowed:false,lastError:'none',
@@ -436,12 +472,8 @@ test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断�
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   await page.context().addCookies([{name:'classroom_session',value:platform.cookie.split('=')[1],url:origin}]);
   await page.goto(origin+'/#diagnostics');
-  await page.getByLabel('搜索学校名或地区').fill('第一');
-  assert.equal(await page.locator('#school-list button').count(),2);
-  await page.locator('#school-list').getByText('成都市第一实验学校').click();
   await page.getByLabel('筛选观看线路').selectOption('relay');
   await page.getByText('中继 1',{exact:true}).waitFor();
-  await page.screenshot({path:'.data/qa/diagnostics-desktop.png'});
   await page.setViewportSize({width:360,height:780});
   await page.getByText('直连 1',{exact:true}).click();
   await page.locator('dialog[open]').getByText('观看连接 2').waitFor();
@@ -449,12 +481,8 @@ test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断�
   await page.locator('dialog[open]').getByText('Windows 忽略 IPv6 默认路由',{exact:true}).last().waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.getByRole('button',{name:'关闭'}).click();
-  await page.screenshot({path:'.data/qa/diagnostics-small.png'});
-  await page.locator('#choose-school').click();
-  await page.getByLabel('搜索学校名或地区').fill('第二');
-  await page.locator('#school-list').getByText('成都市第二实验学校').click();
-  await page.getByText('暂无匹配设备').waitFor();
   await page.locator('#menu').click();
+  await page.getByRole('link',{name:'审计记录'}).click();
   await page.getByRole('link',{name:'观看审计'}).click();
   await page.getByRole('heading',{name:'观看审计'}).waitFor();
   const requests = page.getByRole('row').filter({hasText:'请求观看'});
@@ -465,17 +493,15 @@ test('同班直连与中继逐路统计，按学校筛选，拒绝代报，断�
   assert.deepEqual(await routes(platform),['direct']);
   send(a.ws,{type:'watch-end',watchId:a.watchId});
   await student.next('watch-end');
-  assert.deepEqual(await routes(admin),[]);
-  assert.equal((await admin('/watch-audit')).body.records.filter(r=>r.action==='watch-ended').length,2);
+  assert.deepEqual(await routes(platform),[]);
+  assert.equal((await platform('/watch-audit')).body.records.filter(r=>r.action==='watch-ended').length,2);
 });
 
 test('获授权老师在线发送弹幕，离线发送失败；学生端确认接收后可查询结果', async (t) => {
-  const { school, client, origin } = await setup(t);
-  const administrator = await school('school-one', '第一学校');
-  const classroom = (await administrator('/classrooms', { name: '一班' })).body;
-  const schoolId = (await administrator('/me')).body.user.schoolId;
-  const device = (await client()('/devices/apply', { schoolId, classroomId: classroom.id, name: '学生端' })).body;
-  await administrator('/devices/approval', { deviceIds: [device.id], replace: false });
+  const { teacher:registerTeacher,pairDevice, client, origin } = await setup(t);
+  const administrator = await registerTeacher('school-one');
+  const device=await pairDevice(administrator,{name:'一班'});
+  const classroom={id:device.classroomId};
   assert.equal((await administrator(`/classrooms/${classroom.id}/messages`, { clientMessageId: randomUUID(), text: '请翻到第 12 页' })).status, 409);
   const connection = await connect(t, origin, { Authorization: `Bearer ${device.token}` });
   await connection.next('ready');
@@ -492,17 +518,15 @@ test('获授权老师在线发送弹幕，离线发送失败；学生端确认�
   assert.equal(duplicate.body.message.status, 'received');
 });
 
-test('发送截图受班级授权、文件限制和学生端版本保护，只保存投递结果', async t => {
+test('发送截图受班级授权、文件限制和设备在线保护，只保存投递结果', async t => {
   const directory=await mkdtemp(join(tmpdir(),'classroom-images-'));
   const databasePath=join(directory,'test.sqlite');
-  const {school,client,origin}=await setup(t,{databasePath});
+  const {teacher:registerTeacher,pairDevice,client,origin}=await setup(t,{databasePath});
   t.after(()=>rm(directory,{recursive:true,force:true}));
-  const admin=await school('image-owner','截图测试学校');
-  const outsider=await school('image-outsider','外校截图测试学校');
-  const classroom=(await admin('/classrooms',{name:'截图测试班'})).body;
-  const schoolId=(await admin('/me')).body.user.schoolId;
-  const device=(await client()('/devices/apply',{schoolId,classroomId:classroom.id,name:'截图测试设备'})).body;
-  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+  const admin=await registerTeacher('image-owner');
+  const outsider=await registerTeacher('image-outsider');
+  const device=await pairDevice(admin,{name:'截图测试班'});
+  const classroom={id:device.classroomId};
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==','base64');
   const key=randomUUID();
   const post=(account=admin,bytes=png,type='image/png',headers={})=>fetch(origin+`/api/classrooms/${classroom.id}/messages/image`,{
@@ -513,12 +537,6 @@ test('发送截图受班级授权、文件限制和学生端版本保护，只�
 
   const student=await connect(t,origin,{Authorization:'Bearer '+device.token});
   await student.next('ready');
-  const legacy=await post();
-  assert.equal(legacy.status,409);
-  assert.match((await legacy.json()).message,/还不支持/);
-  student.socket.send(JSON.stringify({type:'image-notifications-ready'}));
-  student.socket.send(JSON.stringify({type:'invalid'}));
-  await student.next('error');
   assert.equal((await post(admin,Buffer.from('<svg/>'))).status,400);
   const oversized=Buffer.from(png);
   oversized.writeUInt32BE(100_000,16);
@@ -527,10 +545,6 @@ test('发送截图受班级授权、文件限制和学生端版本保护，只�
   assert.equal((await post(admin,Buffer.alloc(5*1024*1024+1))).status,413);
   assert.equal((await post(admin,png,'image/png',{'X-Image-Display-Seconds':'3601'})).status,400);
   const timedHeaders={'X-Image-Display-Seconds':'10','X-Message-Id':randomUUID()};
-  const timedLegacy=await post(admin,png,'image/png',timedHeaders);
-  assert.equal(timedLegacy.status,409);
-  assert.match((await timedLegacy.json()).message,/还不支持定时关闭/);
-
   const sent=await post();
   assert.equal(sent.status,202);
   const {message}=await sent.json();
@@ -548,9 +562,6 @@ test('发送截图受班级授权、文件限制和学生端版本保护，只�
   assert.equal((await admin(`/messages/${message.id}`)).body.message.status,'played');
   assert.equal((await outsider(`/messages/${message.id}`)).status,404);
   assert.equal((await (await post()).json()).message.id,message.id);
-  student.socket.send(JSON.stringify({type:'image-notifications-ready',imageDuration:true}));
-  student.socket.send(JSON.stringify({type:'invalid'}));
-  await student.next('error');
   const timed=await post(admin,png,'image/png',timedHeaders);
   assert.equal(timed.status,202);
   const timedDelivery=await student.next('image-notification');
@@ -559,12 +570,10 @@ test('发送截图受班级授权、文件限制和学生端版本保护，只�
 });
 
 test('观看信令仅转发到获授权班级设备，设备替换终止原有观看', async (t) => {
-  const { school, client, platform, origin } = await setup(t);
-  const administrator = await school('school-one', '第一学校');
-  const classroom = (await administrator('/classrooms', { name: '一班' })).body;
-  const schoolId = (await administrator('/me')).body.user.schoolId;
-  const device = (await client()('/devices/apply', { schoolId, classroomId: classroom.id, name: '学生端' })).body;
-  await administrator('/devices/approval', { deviceIds: [device.id], replace: false });
+  const { teacher:registerTeacher,pairDevice, client, platform, origin } = await setup(t);
+  const administrator = await registerTeacher('school-one');
+  const device=await pairDevice(administrator,{name:'一班'});
+  const classroom={id:device.classroomId};
   const deviceConnection = await connect(t, origin, { Authorization: `Bearer ${device.token}` });
   const viewer = await connect(t, origin, { Cookie: administrator.cookie, Origin: origin });
   viewer.socket.send(JSON.stringify({ type: 'watch', classroomId: classroom.id }));
@@ -575,25 +584,22 @@ test('观看信令仅转发到获授权班级设备，设备替换终止原有�
   assert.equal((await viewer.next('media-devices')).cameras[0].id, 'camera-one');
   deviceConnection.socket.send(JSON.stringify({ type: 'signal', watchId: start.watchId, description: { type: 'offer', sdp: 'v=0\r\n' } }));
   assert.equal((await viewer.next('signal')).description.type, 'offer');
-  const stranger = await school('school-two', '第二学校');
+  const stranger = await registerTeacher('school-two');
   const foreignViewer = await connect(t, origin, { Cookie: stranger.cookie, Origin: origin });
   foreignViewer.socket.send(JSON.stringify({ type: 'watch', classroomId: classroom.id }));
-  assert.equal((await foreignViewer.next('error')).message, '班级不存在');
+  assert.equal((await foreignViewer.next('error')).message, '班级不存在或尚未获得授权');
   const forbidden = new WebSocket(origin.replace('http:', 'ws:') + '/socket', { headers: { Cookie: platform.cookie, Origin: origin } });
   const rejected = await new Promise((resolve) => { forbidden.on('unexpected-response', (_request, response) => { response.resume(); forbidden.terminate(); resolve(response.statusCode); }); forbidden.on('error', () => {}); });
   assert.equal(rejected, 403);
-  const replacement = (await client()('/devices/apply', { schoolId, classroomId: classroom.id, name: '新学生端' })).body;
-  await administrator('/devices/approval', { deviceIds: [replacement.id], replace: true });
+  await pairDevice(administrator,{classroomId:classroom.id,replace:true,deviceName:'替换测试学生端'});
   assert.equal((await viewer.next('watch-end')).watchId, start.watchId);
 });
 
 test('录完发送的语音完整投递并接收确认，同一消息重试返回原结果', async (t) => {
-  const { school, client, origin } = await setup(t);
-  const administrator = await school('school-one', '第一学校');
-  const classroom = (await administrator('/classrooms', { name: '一班' })).body;
-  const schoolId = (await administrator('/me')).body.user.schoolId;
-  const device = (await client()('/devices/apply', { schoolId, classroomId: classroom.id, name: '学生端' })).body;
-  await administrator('/devices/approval', { deviceIds: [device.id], replace: false });
+  const { teacher:registerTeacher,pairDevice, client, origin } = await setup(t);
+  const administrator = await registerTeacher('school-one');
+  const device=await pairDevice(administrator,{name:'一班'});
+  const classroom={id:device.classroomId};
   const connection = await connect(t, origin, { Authorization: `Bearer ${device.token}` });
   const audio = Buffer.alloc(16044);
   audio.write('RIFF', 0); audio.writeUInt32LE(16036, 4); audio.write('WAVEfmt ', 8);
@@ -621,12 +627,10 @@ test('录完发送的语音完整投递并接收确认，同一消息重试返�
 });
 
 test('学生端未确认接收时限制积压，返回繁忙提示以保护服务器资源', async (t) => {
-  const { school, client, origin } = await setup(t);
-  const administrator = await school('school-one', '第一学校');
-  const classroom = (await administrator('/classrooms', { name: '一班' })).body;
-  const schoolId = (await administrator('/me')).body.user.schoolId;
-  const device = (await client()('/devices/apply', { schoolId, classroomId: classroom.id, name: '学生端' })).body;
-  await administrator('/devices/approval', { deviceIds: [device.id], replace: false });
+  const { teacher:registerTeacher,pairDevice, client, origin } = await setup(t);
+  const administrator = await registerTeacher('school-one');
+  const device=await pairDevice(administrator,{name:'一班'});
+  const classroom={id:device.classroomId};
   await connect(t, origin, { Authorization: `Bearer ${device.token}` });
   for (let index = 0; index < 32; index++) {
     assert.equal((await administrator(`/classrooms/${classroom.id}/messages`, { clientMessageId: randomUUID(), text: '请关注课堂通知' })).status, 202);

@@ -9,6 +9,7 @@ export async function api(path, body, options = {}) {
   if (!response.ok) {
     const error = new Error(result.message ?? '请求失败');
     error.status = response.status;
+    error.code = result.code;
     throw error;
   }
   return result;

@@ -4,6 +4,7 @@
 node_modules
 student/*
 !student/release-trust.cjs
+!student/protocol.cjs
 tests
 scripts/*
 !scripts/recover-platform-admin.js

@@ -96,7 +96,11 @@
   align-items: start;
 }
 .guide-start { align-items: center; }
-.guide-start figure { width: min(100%, 290px); }
+.guide-start figure { width: min(100%, 340px); }
+.guide-examples { width: 100%; }
+.guide-examples details { max-width: 340px; margin-inline: auto; }
+.guide-examples details figure { margin-top: 12px; }
+.guide-examples summary { color: var(--green); cursor: pointer; }
 .guide-with-figure { margin-block: 20px; }
 .guide-device-setup { align-items: center; }
 .guide-chapter figure {
@@ -159,6 +163,5 @@
   .guide-roles, .guide-start, .guide-with-figure { grid-template-columns: minmax(0, 1fr); }
   .guide-roles { gap: 8px; }
   .guide-roles a { min-height: 66px; }
-  .guide-start figure { width: min(100%, 290px); }
   .guide-chapter { border-radius: 14px; }
 }

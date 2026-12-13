@@ -1,3 +1,4 @@
+import protocol from '../student/protocol.cjs';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -56,49 +57,35 @@ if (process.argv.includes('--server')) {
         });
       });
     }
-    const platform = client('192.0.2.1');
-    await platform('/login', { username: 'load-platform', password });
-    const schools = [];
+    const viewingSessions = [];
     let devices = 0;
-    let viewers = 0;
-    for (let schoolNumber = 1; schoolNumber <= 10; schoolNumber++) {
-      const address = `198.51.100.${schoolNumber}`;
-      const administrator = client(address);
-      const username = `school-${schoolNumber}`;
-      const application = await administrator('/school-applications', { schoolName: `模拟学校 ${schoolNumber}`, region: '模拟测试地区', contact: '测试人员', phone: '13800138000', username, password });
-      await platform(`/school-applications/${application.schoolId}/decision`, { decision: 'approved' });
-      await administrator('/login', { username, password });
-      const classrooms = [];
-      const deviceApplications = [];
-      for (let number = 1; number <= 45; number++) {
-        const classroom = await administrator('/classrooms', { name: `班级 ${number}` });
-        classrooms.push(classroom);
-        deviceApplications.push(await client(address)('/devices/apply', { schoolId: application.schoolId, classroomId: classroom.id, name: `模拟设备 ${number}` }));
+    for (let group = 0; group < 10; group++) {
+      const teacher = client('192.0.2.'+(group+1));
+      const username = 'load-teacher-'+group;
+      const {userId} = await teacher('/teachers/register',{username,password,confirmPassword:password});
+      await teacher('/login',{username,password});
+      const bindings = [];
+      for (let number = 0; number < 45; number++) {
+        const index=group*45+number;
+        const endpoint=client((index<225?'198.51.100.':'203.0.113.')+(index%225+1));
+        const proof=randomBytes(32).toString('base64url'),code=randomBytes(32).toString('base64url');
+        await endpoint('/device-pairings/start',{protocol,proof,code,name:'模拟设备 '+(index+1)});
+        await teacher('/device-pairings/scan',{code,name:'模拟班级 '+(index+1)});
+        const {classroomId}=await endpoint('/device-pairings/confirm',{proof,teacherId:userId});
+        bindings.push({classroomId,proof});
       }
-      await administrator('/devices/approval', { deviceIds: deviceApplications.map((device) => device.id), replace: false });
-      await Promise.all(deviceApplications.map((device) => connect({ Authorization: `Bearer ${device.token}` })));
-      devices += deviceApplications.length;
-      const invite = await administrator('/school/invite');
-      const teachers = [];
-      for (let number = 1; number <= 10; number++) {
-        const teacher = client(address);
-        const teacherUsername = `teacher-${schoolNumber}-${number}`;
-        const result = await teacher('/teachers/register', { inviteToken: invite.token, username: teacherUsername, name: `测试老师 ${number}`, password });
-        const classroom = classrooms[number - 1];
-        await administrator(`/teachers/${result.userId}/authorization`, { active: true, classroomIds: [classroom.id] });
-        await teacher('/login', { username: teacherUsername, password });
-        await connect({ Cookie: teacher.cookie, Origin: origin }, classroom.id);
-        viewers++;
-        teachers.push({ teacher, classroom });
+      await Promise.all(bindings.map(binding=>connect({Authorization:'Bearer '+binding.proof})));
+      devices += bindings.length;
+      for (const {classroomId} of bindings.slice(0,10)) {
+        await connect({Cookie:teacher.cookie,Origin:origin},classroomId);
+        viewingSessions.push({teacher,classroomId});
       }
-      schools.push({ administrator, classrooms, teachers });
-      console.log(`模拟接入 ${schoolNumber} 所学校，${devices} 台设备，${viewers} 个观看信令会话`);
+      console.log('模拟接入 '+devices+' 台设备，'+viewingSessions.length+' 个观看信令会话');
     }
     const latency = [];
-    for (const school of schools) {
-      for (const { teacher, classroom } of school.teachers) {
+    for (const {teacher,classroomId} of viewingSessions) {
         const start = performance.now();
-        const { message } = await teacher(`/classrooms/${classroom.id}/messages`, { clientMessageId: randomUUID(), text: '模拟容量验证通知' });
+        const { message } = await teacher(`/classrooms/${classroomId}/messages`, { clientMessageId: randomUUID(), text: '模拟容量验证通知' });
         let received = false;
         for (let attempt = 0; attempt < 20; attempt++) {
           if ((await teacher(`/messages/${message.id}`)).message.status === 'received') { received = true; break; }
@@ -106,7 +93,6 @@ if (process.argv.includes('--server')) {
         }
         if (!received) throw new Error('模拟设备未确认接收通知');
         latency.push(performance.now() - start);
-      }
     }
     await new Promise((resolve) => setTimeout(resolve, 20_000));
     const measurements = once(child, 'message');
@@ -116,7 +102,7 @@ if (process.argv.includes('--server')) {
     const report = {
       measuredAt: new Date().toISOString(), environment: `local ${process.platform} ${process.arch}, Node ${process.version}`,
       scope: '模拟设备在线、观看信令和文字确认，不包含屏幕编码、音频、TURN中继或真实媒体流量',
-      schools: schools.length, devices, viewers, connectionsStillOpen: sockets.filter((socket) => socket.readyState === WebSocket.OPEN).length,
+      devices, viewers: viewingSessions.length, connectionsStillOpen: sockets.filter((socket) => socket.readyState === WebSocket.OPEN).length,
       confirmedTextMessages: latency.length, textConfirmationP95Ms: Math.round(latency[Math.ceil(latency.length * .95) - 1]),
       elapsedSeconds: Math.round((performance.now() - started) / 1000), serverPeakRssMiB: Math.round(metrics.peakRss / 1024 / 1024),
       limitations: '结果来自本机模拟，Ubuntu 2核2GiB服务器、真实媒体与校外网络需要另外实测。',

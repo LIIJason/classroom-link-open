@@ -76,6 +76,8 @@ small, .muted { color: var(--muted); }
 .workspace header p { margin: 9px 0 0; font-size: 14px; }
 .panel { background: white; border: 1px solid var(--line); border-radius: 13px; padding: 25px; margin-bottom: 24px; }
 .panel h2 { margin-bottom: 18px; }
+.class-device-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; }
+.class-device-row strong { overflow-wrap: anywhere; }
 .inline-form { display: flex; align-items: end; gap: 12px; }
 .inline-form label { flex: 1; }
 .table-scroll { overflow-x: auto; }

@@ -5,7 +5,8 @@ import {resolve,join} from 'node:path';
 import {createRequire} from 'node:module';
 import {windowsPublisher} from './release-tools.js';
 import {assertSignedArtifact} from './signing-policy.js';
-const {verifyRelease,compareVersions}=createRequire(import.meta.url)('../student/release-trust.cjs');
+const protocol=createRequire(import.meta.url)('../student/protocol.cjs');
+const {verifyRelease}=createRequire(import.meta.url)('../student/release-trust.cjs');
 const pkg=JSON.parse(await readFile('package.json','utf8'));
 const version=process.argv[2]??pkg.version;
 if(!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(version))throw new Error('Invalid version');
@@ -24,7 +25,7 @@ const key=await readFile('.data/release-signing/private.pem','utf8');
 const expected=JSON.parse(await readFile('public/release-key.json','utf8')).publicKey;
 if(createPublicKey(key).export({type:'spki',format:'der'}).toString('base64')!==expected)throw new Error('发布私钥与内置信任公钥不匹配');
 const pilotFromVersion=process.env.CLASSROOM_PILOT_FROM_VERSION;
-const payload=JSON.stringify({version,filename,bytes,sha256:digest.digest('hex'),platform:'win32',arch:'x64',publishedAt:Date.now(),publisher,notes,pilotFromVersion,...(compareVersions(version,'0.4.4')>=0?{installationAgreementVersion:1}:{})});
+const payload=JSON.stringify({protocol,version,filename,bytes,sha256:digest.digest('hex'),platform:'win32',arch:'x64',publishedAt:Date.now(),publisher,notes,pilotFromVersion});
 const envelope={payload,signature:sign(null,Buffer.from(payload),key).toString('base64')};verifyRelease(envelope);
 await mkdir(directory,{recursive:true});
 try {await stat(join(directory,version+'.json'));throw new Error('版本已发布，禁止覆盖；请增加版本号');}catch(error){if(error.code!=='ENOENT')throw error;}

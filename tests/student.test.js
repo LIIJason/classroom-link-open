@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { _electron, chromium } from 'playwright';
-import { setup } from './helpers.js';
+import { bindStudent, setup } from './helpers.js';
 
 async function waitUntil(operation, timeout = 15_000) {
   const deadline = Date.now() + timeout;
@@ -28,9 +28,8 @@ const synthetic=process.env.SYNTHETIC_DISPLAY_TEST==='1';
 test('实际学生端绑定、'+(synthetic?'合成画面和声音':'Windows画面系统声音')+'、弹幕，以及断网后的语音顺序播放', {
   skip: process.env.RUN_STUDENT_TEST !== '1', timeout: 90_000,
 }, async (t) => {
-  const { application, school, origin } = await setup(t);
-  const administrator = await school('school-one', '学生端验证学校');
-  const classroom = (await administrator('/classrooms', { name: '测试班级' })).body;
+  const { application, teacher, origin } = await setup(t);
+  const administrator = await teacher('student-owner');
   const environment = { ...process.env, CLASSROOM_SERVER: origin };
   delete environment.ELECTRON_RUN_AS_NODE;
   const electron = await _electron.launch({ args: [resolve('.'), `--classroom-data=${resolve('.data', `student-qa-${randomUUID()}`)}`, '--background'], env: environment, timeout: 30_000 });
@@ -40,16 +39,9 @@ test('实际学生端绑定、'+(synthetic?'合成画面和声音':'Windows画�
   await waitUntil(async () => electron.windows().some((window) => window.url().endsWith('/student/index.html')));
   const control = electron.windows().find((window) => window.url().endsWith('/student/index.html'));
   await control.locator('#configure').waitFor({ state: 'attached' });
-  await control.getByLabel('学校完整名称或关键词').fill('学生端验证学校');
-  await control.getByRole('button', { name: '搜索学校' }).click();
-  await control.getByLabel('学校', { exact: true }).selectOption({ label: '学生端验证学校 · 四川省成都市' });
-  await control.getByLabel('班级', { exact: true }).selectOption({ label: '测试班级' });
-  await control.getByRole('button', { name: '提交接入申请' }).click();
-  await control.getByText('等待学校管理员批准接入', { exact: true }).waitFor();
-  const devices = (await administrator('/devices')).body.devices;
-  assert.equal(devices.length, 1);
-  await administrator('/devices/approval', { deviceIds: [devices[0].id], replace: false });
-  await waitUntil(async () => (await administrator('/devices')).body.devices[0].online);
+  const {classroomId}=await bindStudent(control,administrator,'测试班级');
+  const classroom={id:classroomId};
+  await waitUntil(async ()=>(await administrator('/classrooms')).body.classrooms[0].online);
   await control.screenshot({ path: '.data/qa/student-bound.png' });
   await electron.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) window.webContents.setAudioMuted(true); });
   if(synthetic) await control.evaluate(()=>{

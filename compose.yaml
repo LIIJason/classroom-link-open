@@ -13,15 +13,21 @@ services:
       TURN_URLS: turn:${TURN_PUBLIC_IP:?请设置服务器公网IP}:3478?transport=udp,turn:${TURN_PUBLIC_IP}:3478?transport=tcp
       STUN_URL: stun:${TURN_PUBLIC_IP}:3478
       TRUST_PROXY: "1"
+      REGISTRATION_VERIFICATION: ${REGISTRATION_VERIFICATION:-off}
+      TURNSTILE_REGION: ${TURNSTILE_REGION:-global}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       CAPACITY_LAB_ENABLED: ${CAPACITY_LAB_ENABLED:-0}
       LOAD_GUARD_DIRECTORY: /host-metrics
       LOAD_GUARD_INTERFACE: ${LOAD_GUARD_INTERFACE:-eth0}
       RELEASE_DIRECTORY: /app/releases
+      CLASSROOM_PLATFORM_GUIDE_DIR: /app/platform-guide
     volumes:
       - classroom-data:/app/.data
       - ./.data/host-metrics:/host-metrics:ro
       - ./.data/backups:/app/backups
       - ./.data/releases:/app/releases:ro
+      - ./.data/platform-guide:/app/platform-guide:ro
     expose:
       - "3000"
     healthcheck:

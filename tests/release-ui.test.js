@@ -1,3 +1,4 @@
+import protocol from '../student/protocol.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -7,20 +8,17 @@ import {generateKeyPairSync,createHash,sign} from 'node:crypto';
 import {chromium} from 'playwright';
 import {setup} from './helpers.js';
 
-test('正式下载页明确未签名，管理员可查看发布与设备诊断，学校可保存更新时段',async t=>{
+test('正式下载页明确未签名，只有平台管理员可配置设备推送与安装时段',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'classroom-release-ui-'));t.after(()=>rm(directory,{recursive:true,force:true}));
   const key=generateKeyPairSync('ed25519'),publicKey=key.publicKey.export({type:'spki',format:'der'}).toString('base64'),bytes=Buffer.alloc(2048);
-  const release={version:'0.4.12',filename:'ClassroomStudent-Setup-0.4.12-x64.exe',bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),platform:'win32',arch:'x64',notes:'测试版本，不是实际安装器',publisher:{verified:false,thumbprint:null},publishedAt:Date.now()};
+  const release={protocol,version:'0.4.12',filename:'ClassroomStudent-Setup-0.4.12-x64.exe',bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),platform:'win32',arch:'x64',notes:'测试版本，不是实际安装器',publisher:{verified:false,thumbprint:null},publishedAt:Date.now()};
   const payload=JSON.stringify(release);await writeFile(join(directory,release.filename),bytes);await writeFile(join(directory,'0.4.12.json'),JSON.stringify({payload,signature:sign(null,Buffer.from(payload),key.privateKey).toString('base64')}));
   const oldRelease = {...release,version:'0.4.10',filename:'ClassroomStudent-Setup-0.4.10-x64.exe'};
   const oldPayload = JSON.stringify(oldRelease);
   await writeFile(join(directory,oldRelease.filename),bytes);
   await writeFile(join(directory,'0.4.10.json'),JSON.stringify({payload:oldPayload,signature:sign(null,Buffer.from(oldPayload),key.privateKey).toString('base64')}));
-  const {platform,school,client,origin}=await setup(t,{releaseDirectory:directory,releasePublicKey:publicKey});const admin=await school('download-school','下载测试学校');
-  const schoolId=(await admin('/me')).body.user.schoolId;
-  const classroom=(await admin('/classrooms',{name:'更新测试一班'})).body;
-  const device=(await client()('/devices/apply',{schoolId,classroomId:classroom.id,name:'测试学生端'})).body;
-  await admin('/devices/approval',{deviceIds:[device.id],replace:false});
+  const {platform,teacher,pairDevice,origin}=await setup(t,{releaseDirectory:directory,releasePublicKey:publicKey});const admin=await teacher('download-owner');
+  const device=await pairDevice(admin,{name:'更新测试一班'});
   const browser=await chromium.launch({channel:'msedge',headless:true});t.after(()=>browser.close());
   const anonymous=await browser.newPage({viewport:{width:390,height:844}});
   await anonymous.addInitScript(()=>{
@@ -42,17 +40,23 @@ test('正式下载页明确未签名，管理员可查看发布与设备诊断�
   const page=await context.newPage();await page.goto(origin+'/#releases');await page.getByRole('heading',{name:'0.4.12',exact:true}).waitFor();
   await page.getByRole('button',{name:'发布设置'}).click();
   assert.equal(await page.getByLabel('启用分批推送',{exact:true}).isDisabled(),false);
-  await page.getByLabel('学校',{exact:true}).selectOption(schoolId);
   await page.getByLabel('班级或设备名称').fill('一班');
   await page.getByRole('checkbox',{name:/更新测试一班/}).check();
-  await page.getByLabel('启用分批推送',{exact:true}).check();await page.getByRole('button',{name:'保存发布策略',exact:true}).click();await page.getByText('发布策略已保存',{exact:true}).waitFor();assert.deepEqual((await platform('/platform/releases')).body.releases[0].rollout,{enabled:1,percentage:0,deviceIds:[device.id]});
+  await page.getByLabel('安装开始小时（北京时间）').fill('21');
+  await page.getByLabel('安装结束小时（北京时间）').fill('5');
+  await page.getByLabel('启用分批推送',{exact:true}).check();
+  await page.getByRole('button',{name:'保存发布策略',exact:true}).click();
+  await page.getByText('发布策略已保存',{exact:true}).waitFor();
+  assert.deepEqual((await platform('/platform/releases')).body.releases[0].rollout,{enabled:1,percentage:0,deviceIds:[device.id],startHour:21,endHour:5});
+  await page.getByText(/21:00–05:00/).waitFor();
   await page.getByRole('button',{name:'暂停推送',exact:true}).click();await page.getByText('已暂停，设备名单保留',{exact:true}).waitFor();
   await page.getByRole('button',{name:'推送给所选试点',exact:true}).click();await page.getByText('推送已开启',{exact:true}).waitFor();
   await page.getByRole('cell',{name:'待上线',exact:true}).waitFor();
   await page.getByRole('link',{name:'设备诊断',exact:true}).click();await page.getByRole('heading',{name:'设备诊断',exact:true}).waitFor();
   const schoolContext=await browser.newContext();await schoolContext.addCookies([{name:'classroom_session',value:admin.cookie.slice('classroom_session='.length),url:origin,httpOnly:true,sameSite:'Strict'}]);
-  const schoolPage=await schoolContext.newPage();await schoolPage.goto(origin+'/#diagnostics');
-  await schoolPage.getByLabel('允许本校学生端自动更新',{exact:true}).check();await schoolPage.getByRole('button',{name:'保存更新策略',exact:true}).click();
-  await schoolPage.getByText('更新策略已保存',{exact:true}).waitFor();assert.equal((await admin('/school/update-settings')).body.automatic,1);
+  const schoolPage=await schoolContext.newPage();await schoolPage.goto(origin+'/#class-manage/'+device.classroomId);
+  await schoolPage.getByRole('heading',{name:'班级管理',exact:true}).waitFor();
+  assert.equal(await schoolPage.getByRole('heading',{name:'一体机自动更新',exact:true}).count(),0);
+  assert.equal(await schoolPage.getByRole('button',{name:'保存更新策略',exact:true}).count(),0);
   await schoolPage.setViewportSize({width:390,height:844});assert.equal(await schoolPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false);
 });

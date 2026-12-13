@@ -2,15 +2,63 @@ import { createMediaSharing } from './media.js';
 
 const bridge = window.student;
 const errorLabel = document.querySelector('#error');
-const schoolSelect = document.querySelector('#schools');
-const classroomSelect = document.querySelector('#classrooms');
 let voicePlayer;
 let voiceUrl;
 let adminTimer;
 let adminGeneration = 0;
 let adminAuthorization;
-let adminSchoolState;
 const adminForm = document.querySelector('#admin-settings');
+const pairingForm = document.querySelector('#pairing-start');
+const pairingPanel = document.querySelector('#pairing-panel');
+const pairingConfirm = document.querySelector('#pairing-confirm');
+const pairingCancel = document.querySelector('#pairing-cancel');
+let pairingTimer, pairingTeacher, pairingBusy, pairingSequence=0;
+
+async function updatePairing(action, fields) {
+  if (pairingBusy) return;
+  clearTimeout(pairingTimer);
+  const sequence=++pairingSequence, explicit=action!=='status';
+  pairingBusy=explicit;
+  if (explicit) pairingConfirm.disabled=pairingCancel.disabled=true;
+  try {
+    const state = await bridge.command('pairing-'+action,fields);
+    if (sequence!==pairingSequence) return;
+    const pending = state.status==='waiting' || state.status==='review';
+    pairingPanel.hidden = !pending;
+    pairingForm.hidden = pending;
+    pairingTeacher = state.teacher?.id;
+    pairingConfirm.hidden = state.status!=='review';
+    if (pending) {
+      const qr=document.querySelector('#pairing-qr');
+      if (qr.src!==state.qr) qr.src=state.qr;
+      const teacher = state.teacher;
+      const identity = teacher && (teacher.name === teacher.account ? teacher.account : teacher.name + '（' + teacher.account + '）');
+      document.querySelector('#pairing-status').textContent=teacher
+        ? `${identity}申请绑定「${state.classroomName}」。请现场核对。${state.replacing?'确认后将解除原设备的绑定。':''}`
+        : '请老师用手机扫码登录。二维码 5 分钟内有效。';
+      pairingTimer=setTimeout(()=>updatePairing('status'),2000);
+    } else {
+      document.querySelector('#pairing-qr').removeAttribute('src');
+      if (state.status==='expired' && !['cancel','status'].includes(action)) error('二维码已失效，请重新生成');
+    }
+  } catch (failure) {
+    if (sequence!==pairingSequence) return;
+    error(failure.message);
+    if (!pairingPanel.hidden) pairingTimer=setTimeout(()=>updatePairing('status'),3000);
+  } finally {
+    if (sequence===pairingSequence) {
+      pairingBusy=false;
+      pairingConfirm.disabled=pairingCancel.disabled=false;
+    }
+  }
+}
+pairingForm.onsubmit=event=>{
+  event.preventDefault();
+  run(pairingForm,()=>updatePairing('start',{name:new FormData(pairingForm).get('name')}));
+};
+pairingConfirm.onclick=()=>updatePairing('confirm',{teacherId:pairingTeacher});
+pairingCancel.onclick=()=>updatePairing('cancel');
+updatePairing('status');
 
 function lockManagement() {
   adminAuthorization=undefined;
@@ -46,42 +94,22 @@ function applyState(state) {
   const setup = document.querySelector('#setup');
   const hasBinding = state.hasBinding ?? !!state.device;
   if (!hasBinding && !state.serverUrl) address.closest('details').open = true;
-  const schoolState = state.device?.schoolState;
-  const paused = schoolState === 'paused';
-  const closed = schoolState === 'closed';
-  document.querySelector('#state').textContent = state.message ?? (closed ? '学校已注销' : paused ? '学校已停用，请由本校管理员验证后退出学生端' : state.connected ? '已连接，等待获授权的老师访问' : state.serverUrl ? '请选择学校与班级' : '请先填写学校提供的平台地址');
+  document.querySelector('#state').textContent = state.message ?? (state.connected ? '已连接，等待获授权的老师访问' : hasBinding ? '正在连接平台' : state.serverUrl ? '请生成绑定二维码' : '请先填写平台地址');
   setup.hidden = hasBinding;
   document.querySelector('#control-title').textContent = hasBinding ? '管理员管理' : '连接这个教室';
   document.querySelector('#admin-panel').hidden = state.device?.status !== 'approved';
-  if (state.device?.status !== 'approved' || adminSchoolState !== schoolState) lockManagement();
-  adminSchoolState = schoolState;
-  document.querySelector('#admin-title').textContent = closed ? '解除本机绑定' : '学校管理员设置';
-  document.querySelector('#admin-instructions').textContent = closed
-    ? '学校已注销。请由本校管理员验证身份后确认解除这台设备的绑定。'
-    : paused ? '请由本校管理员验证身份后授权退出学生端。'
-      : '请由本校学校管理员验证身份后授权退出。媒体共享由学校网页后台的班级管理设置。';
+  if (state.device?.status !== 'approved') lockManagement();
+  document.querySelector('#admin-instructions').textContent = '请由班主任验证身份后授权退出或解除本机绑定。';
   document.querySelector('#unbound-exit').hidden = hasBinding;
   const details = document.querySelector('#binding-details');
   details.hidden = !state.device;
   if (state.device) {
     details.replaceChildren();
     const title = document.createElement('strong');
-    title.textContent = `${state.device.schoolName} · ${state.device.classroomName}`;
+    title.textContent = state.device.classroomName;
     const paragraph = document.createElement('p');
-    paragraph.textContent = state.device.status === 'pending'
-      ? (closed ? '学校已注销，申请暂不可处理。' : '等待学校管理员批准接入')
-      : (closed ? '设备仍保留旧绑定。' : '设备已绑定，可以关闭窗口，软件继续运行。');
+    paragraph.textContent = '设备已绑定，可以关闭窗口，软件继续运行。';
     details.append(title, paragraph);
-    if (state.device.status === 'pending' && !closed) {
-      const cancel = document.createElement('button');
-      cancel.className = 'secondary small';
-      cancel.textContent = '取消申请，重新选择';
-      cancel.onclick = async () => {
-        cancel.disabled = true;
-        try { await bridge.command('cancel'); } catch (failure) { error(failure.message); cancel.disabled = false; }
-      };
-      details.append(cancel);
-    }
   }
 }
 bridge.onState(applyState);
@@ -98,6 +126,7 @@ adminForm.onsubmit = async (event) => {
   error('');
   for (const button of form.querySelectorAll('button')) button.disabled = true;
   try {
+    if (action==='unbind' && !confirm('确认解除本机绑定？班级及老师授权会保留。')) return;
     const result = await bridge.command('admin', { action, username: values.get('username'), password: values.get('password'),authorization:adminAuthorization });
     if (generation !== adminGeneration) return;
     if (result.unbound) {
@@ -106,19 +135,14 @@ adminForm.onsubmit = async (event) => {
     }
     if (action === 'verify') {
       adminAuthorization=result.authorization;
-      form.querySelector('button[value="exit"]').hidden = result.unbindOnly;
-      form.querySelector('button[value="unbind"]').hidden = !result.unbindOnly;
+      form.querySelector('button[value="unbind"]').hidden = false;
       document.querySelector('#admin-actions').hidden = false;
       document.querySelector('#verify-admin').hidden = true;
       form.elements.username.disabled = true;
       form.elements.password.disabled = true;
       form.elements.password.value = '';
       adminTimer = setTimeout(lockManagement, 60_000);
-      document.querySelector('#admin-status').textContent = result.unbindOnly
-        ? '身份验证通过。请在一分钟内确认解绑。学校恢复后，这台设备须重新申请并获批。'
-        : result.exitOnly
-        ? '身份验证通过。学校已停用，请在一分钟内授权退出。'
-        : '身份验证通过。本次管理一分钟内有效，关闭窗口后立即清除。';
+      document.querySelector('#admin-status').textContent = '身份验证通过。本次管理一分钟内有效，关闭窗口后立即清除。';
       return;
     }
     lockManagement();
@@ -133,38 +157,9 @@ document.querySelector('#configure').onsubmit = (event) => {
   event.preventDefault();
   run(event.target, async () => {
     await bridge.command('configure', { serverUrl: new FormData(event.target).get('serverUrl') });
-    document.querySelector('#state').textContent = '平台地址已保存，请搜索学校';
+    document.querySelector('#state').textContent = '平台地址已保存，可以生成绑定二维码';
   });
 };
-document.querySelector('#search-school').onsubmit = (event) => {
-  event.preventDefault();
-  run(event.target, async () => {
-    const result = await bridge.command('search', { query: new FormData(event.target).get('query') });
-    schoolSelect.replaceChildren(new Option(result.schools.length ? '请选择学校' : '未找到已开通的学校', ''));
-    classroomSelect.replaceChildren(new Option('请先选择学校', ''));
-    for (const school of result.schools) schoolSelect.add(new Option(`${school.name} · ${school.region}`, school.id));
-  });
-};
-let schoolQuery = 0;
-schoolSelect.onchange = async () => {
-  const generation = ++schoolQuery;
-  classroomSelect.replaceChildren(new Option('正在读取班级…', ''));
-  if (!schoolSelect.value) return;
-  try {
-    const result = await bridge.command('classrooms', { schoolId: schoolSelect.value });
-    if (generation !== schoolQuery) return;
-    classroomSelect.replaceChildren(new Option(result.classrooms.length ? '请选择班级' : '请管理员先创建班级', ''));
-    for (const classroom of result.classrooms) classroomSelect.add(new Option(classroom.name, classroom.id));
-  } catch (failure) { error(failure.message); }
-};
-document.querySelector('#apply-device').onsubmit = (event) => {
-  event.preventDefault();
-  run(event.target, async () => {
-    if (!schoolSelect.value || !classroomSelect.value) throw new Error('请选择学校与班级');
-    await bridge.command('apply', { schoolId: schoolSelect.value, classroomId: classroomSelect.value, name: new FormData(event.target).get('name') });
-  });
-};
-
 createMediaSharing(bridge, error);
 async function reportMediaInventory(){
   try {

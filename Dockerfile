@@ -8,7 +8,7 @@ RUN pnpm install --prod --frozen-lockfile --ignore-scripts
 COPY server ./server
 COPY public ./public
 COPY deploy/account-mail.py deploy/operations.py ./deploy/
-COPY student/release-trust.cjs ./student/release-trust.cjs
+COPY student/release-trust.cjs student/protocol.cjs ./student/
 COPY scripts/recover-platform-admin.js ./scripts/recover-platform-admin.js
 RUN mkdir -p /app/.data && chown node:node /app/.data
 USER node

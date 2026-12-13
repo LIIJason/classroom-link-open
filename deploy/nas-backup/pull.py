@@ -15,7 +15,7 @@ from pathlib import Path
 
 CONFIG = Path("/config")
 DESTINATION = Path("/backups")
-NAME = re.compile(r"classroom-\d{4}-\d{2}-\d{2}T[\d-]+Z-[a-f0-9-]{36}\.sqlite")
+NAME = re.compile(r"classroom-first-\d{4}-\d{2}-\d{2}T[\d-]+Z-[a-f0-9-]{36}\.sqlite")
 RETENTION = 14
 BEIJING = timezone(timedelta(hours=8))
 PULL_HOUR = 4
@@ -56,7 +56,7 @@ def check_database(path, manifest, integrity=False):
     return True
 
 def unpack(source, destination, manifest):
-    limits = {"latest.json": 4096, "mfa.key": 32, manifest["filename"]: manifest["bytes"]}
+    limits = {"latest.json": 4096, "email-verification.key": 32, manifest["filename"]: manifest["bytes"]}
     seen = set()
     with tarfile.open(source, mode="r|") as archive:
         for member in archive:
@@ -68,7 +68,7 @@ def unpack(source, destination, manifest):
                 shutil.copyfileobj(source_file, output)
     if validate_manifest((destination / "latest.json").read_bytes()) != manifest:
         raise ValueError("Manifest changed")
-    if (destination / "mfa.key").exists() and (destination / "mfa.key").stat().st_size != 32:
+    if (destination / "email-verification.key").exists() and (destination / "email-verification.key").stat().st_size != 32:
         raise ValueError("Invalid MFA key")
     if not check_database(destination / manifest["filename"], manifest, integrity=True):
         raise ValueError("Database verification failed")

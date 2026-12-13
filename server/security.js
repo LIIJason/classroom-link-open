@@ -1,7 +1,17 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { HttpError, verifyPassword } from './auth.js';
+
+export const EMAIL_CODE_LENGTH = 6;
+
+export function newEmailCode() {
+  return String(randomInt(10 ** EMAIL_CODE_LENGTH)).padStart(EMAIL_CODE_LENGTH, '0');
+}
+
+export function isEmailCode(value) {
+  return typeof value === 'string' && value.length === EMAIL_CODE_LENGTH && !/[^0-9]/.test(value);
+}
 
 export function failureGuard(db, keys) {
   const now=Date.now();
@@ -22,8 +32,8 @@ export function createSecurity(db, databasePath) {
   // Reuse the existing key so outstanding email verification codes remain valid.
   let key=randomBytes(32);
   if(databasePath!==':memory:') {
-    const directory=dirname(databasePath ?? '.data/classroom.sqlite');
-    const keyFile=join(directory,'mfa.key');
+    const directory=dirname(databasePath);
+    const keyFile=join(directory,'email-verification.key');
     mkdirSync(directory,{recursive:true});
     try {writeFileSync(keyFile,key,{mode:0o600,flag:'wx'});}
     catch(error) {if(error.code!=='EEXIST')throw error;}
@@ -36,9 +46,9 @@ export function createSecurity(db, databasePath) {
     if(typeof request.body.password!=='string' || request.body.password.length>128 || !account || !await verifyPassword(request.body.password,account.password_hash)) {
       throw new HttpError(403,'账号密码不正确');
     }
-    if(!db.prepare(`SELECT 1 FROM users u JOIN sessions x ON x.user_id=u.id LEFT JOIN schools s ON s.id=u.school_id
+    if(!db.prepare(`SELECT 1 FROM users u JOIN sessions x ON x.user_id=u.id
       WHERE u.id=? AND u.active=1 AND u.password_hash=? AND u.role=? AND x.token_hash=? AND x.expires_at>?
-      AND (u.role='platform_admin' OR (s.status='approved' AND s.lifecycle='active'))`).get(account.id,account.password_hash,request.user.role,request.sessionHash,Date.now())) {
+      AND u.role IN ('platform_admin','teacher')`).get(account.id,account.password_hash,request.user.role,request.sessionHash,Date.now())) {
       throw new HttpError(403,'账号权限已变化');
     }
     guard.success();

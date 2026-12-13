@@ -59,3 +59,29 @@ test('新版安装同意记录保存版本与时间，拒绝不同意或缺少�
     assert.equal(existsSync(file),false);
   }
 });
+
+test('正常卸载后的新安装清除旧绑定，保留平台地址，写入失败后可重试', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'classroom-reinstall-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, 'installation-media-consent.ini');
+  writeFileSync(file, 'version=3\r\nagreement=1\r\nmicrophone=1\r\ncamera=1\r\n');
+  const old = {
+    encryptedToken: 'old-test-binding',
+    pairing: 'old-test-pairing',
+    serverUrl: 'https://example.test',
+    installationAgreementVersion: 1,
+    allowMicrophone: false,
+    allowCamera: false,
+  };
+  assert.throws(() => consumeInstallationConsent(directory, old, () => { throw new Error('disk full'); }), /disk full/);
+  assert.equal(existsSync(file), true);
+  const result = consumeInstallationConsent(directory, old, (value, options) => {
+    assert.equal(options.resetBinding, true);
+    assert.equal(value.encryptedToken, null);
+    assert.equal(value.serverUrl, old.serverUrl);
+  });
+  assert.equal(result.encryptedToken, null);
+  assert.equal(result.pairing, undefined);
+  assert.equal(result.installationConsentPending, true);
+  assert.equal(existsSync(file), false);
+});

@@ -13,6 +13,11 @@ const application = await createApplication({
   publicOrigin: origin,
   sendAccountMail: accountMailTransport(process.env.ACCOUNT_MAIL_CONFIG),
   emailRegistration: process.env.EMAIL_REGISTRATION === '1',
+  registrationVerification: process.env.REGISTRATION_VERIFICATION === 'turnstile' ? {
+    region: process.env.TURNSTILE_REGION || 'global',
+    siteKey: process.env.TURNSTILE_SITE_KEY,
+    secretKey: process.env.TURNSTILE_SECRET_KEY,
+  } : undefined,
   secureCookies: origin?.startsWith('https://'),
   stunUrl: process.env.STUN_URL,
   turnUrls: process.env.TURN_URLS?.split(',').map((url) => url.trim()).filter(Boolean),

@@ -1,3 +1,4 @@
+import { openDatabase } from '../server/database.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,12 +8,12 @@ import { tmpdir } from 'node:os';
 import { restoreDatabase } from '../scripts/restore-database.js';
 import { backupDatabase } from '../server/backup.js';
 import { operationsStatus } from '../server/operations.js';
-import { setup } from './helpers.js';
+import { setup, createClassroomInvitation, joinClassroom } from './helpers.js';
 
 test('在线WAL数据库可备份并恢复，校验通过后仅轮转最近14份', async t => {
   const root = await mkdtemp(join(tmpdir(), 'classroom-backups-'));
   const source = join(root, 'live.sqlite'), destination = join(root, 'backups');
-  const db = new DatabaseSync(source);
+  const db = openDatabase(source);
   t.after(async () => { db.close(); await rm(root, { recursive: true, force: true }); });
   db.exec("PRAGMA journal_mode=WAL; CREATE TABLE classes(name TEXT); INSERT INTO classes VALUES('一班')");
   await mkdir(destination);
@@ -23,7 +24,7 @@ test('在线WAL数据库可备份并恢复，校验通过后仅轮转最近14份
   try { assert.equal(restored.prepare('SELECT name FROM classes').get().name, '一班'); } finally { restored.close(); }
   assert.equal(latest.verified, true);
   assert.match(latest.sha256, /^[a-f0-9]{64}$/);
-  assert.equal((await readdir(destination)).filter(name => name.startsWith('classroom-')).length, 14);
+  assert.equal((await readdir(destination)).filter(name => name.startsWith('classroom-first-')).length, 14);
   assert.equal(await readFile(join(destination, 'manual-backup.sqlite'), 'utf8'), 'keep');
   assert.deepEqual(JSON.parse(await readFile(join(destination, 'latest.json'), 'utf8')), latest);
   const newDirectory = join(root, 'restored');
@@ -40,16 +41,12 @@ test('恢复后的平台保留老师授权和设备绑定，原测试账号可�
   const databasePath = join(root,'source.sqlite');
   const backups = join(root,'backup');
   const state = await setup(t, { databasePath });
-  const admin = await state.school('restore-school');
-  const schoolId = (await admin('/me')).body.user.schoolId;
-  const {id:classroomId} = (await admin('/classrooms',{name:'恢复验收一班'})).body;
-  const {token:inviteToken} = (await admin('/school/invite')).body;
-  const teacher = state.client();
-  const teacherAccount = {username:'restore-teacher',password:'teacher-test-password'};
-  const {userId} = (await teacher('/teachers/register',{...teacherAccount,name:'验收老师',inviteToken})).body;
-  assert.equal((await admin('/teachers/'+userId+'/authorization',{active:true,classroomIds:[classroomId]})).status,200);
-  const device = (await state.client()('/devices/apply',{schoolId,classroomId,name:'验收学生端'})).body;
-  assert.equal((await admin('/devices/approval',{deviceIds:[device.id],replace:false})).status,200);
+  const admin=await state.teacher('restore-owner'), teacher=await state.teacher('restore-teacher');
+  const device=await state.pairDevice(admin,{name:'恢复验收一班'});
+  const {classroomId}=device, teacherAccount={username:'restore-teacher',password:'teacher-test-password'};
+  const path='/classroom-memberships/'+classroomId;
+  assert.equal((await joinClassroom(teacher,await createClassroomInvitation(admin,path))).status,200);
+  assert.equal((await admin(path+'/join-decision',{userId:teacher.userId,decision:'approved'})).status,200);
   await backupDatabase(databasePath,backups);
   const destination = join(root,'recovery');
   await restoreDatabase(backups,destination);
@@ -78,9 +75,9 @@ test('运维状态缺失可见异常，只有平台管理员可以读取', async
   t.after(() => rm(directory, { recursive: true, force: true }));
   assert.equal((await operationsStatus(directory)).stale, true);
   await writeFile(join(directory, 'operations.json'), JSON.stringify({ updatedAt: Date.now(), alerts: [], backup: { verified: true } }));
-  const { school, platform, client } = await setup(t, { loadGuard: { directory, intervalMs: 60000 } });
+  const { teacher, platform, client } = await setup(t, { loadGuard: { directory, intervalMs: 60000 } });
   assert.equal((await client()('/operations')).status, 401);
-  const administrator = await school('ops-school', '运维学校');
+  const administrator = await teacher('ops-owner');
   assert.equal((await administrator('/operations')).status, 403);
   const response = await platform('/operations');
   assert.equal(response.status, 200);

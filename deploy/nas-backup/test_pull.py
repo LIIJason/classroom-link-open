@@ -22,11 +22,11 @@ class PullTest(unittest.TestCase):
             backup_dir.mkdir()
             database = root / "source.sqlite"
             db = sqlite3.connect(database)
-            db.execute("CREATE TABLE schools (name TEXT)")
-            db.execute("INSERT INTO schools VALUES ('测试学校')")
+            db.execute("CREATE TABLE classrooms (name TEXT)")
+            db.execute("INSERT INTO classrooms VALUES ('测试班级')")
             db.commit()
             db.close()
-            name = "classroom-2026-12-02T00-00-00-000Z-00000000-0000-4000-8000-000000000000.sqlite"
+            name = "classroom-first-2026-12-02T00-00-00-000Z-00000000-0000-4000-8000-000000000000.sqlite"
             contents = database.read_bytes()
             manifest = {"verified": True, "filename": name, "bytes": len(contents),
                         "sha256": hashlib.sha256(contents).hexdigest(), "createdAt": 123}

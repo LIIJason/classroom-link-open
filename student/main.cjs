@@ -1,3 +1,4 @@
+const protocol = require('./protocol.cjs');
 const { app, BrowserWindow, Menu, Tray, Notification, desktopCapturer, ipcMain, nativeImage, safeStorage, screen, session,powerMonitor } = require('electron');
 const { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, unlinkSync } = require('node:fs');
 const path = require('node:path');
@@ -8,6 +9,7 @@ const {createUpdater}=require('./updater.cjs');
 const {platformOrigin}=require('./platform-address.cjs');
 const {createImageWindow}=require('./image-window.cjs');
 const { createStudentCalls } = require('./call-window.cjs');
+const { createPairing } = require('./pairing.cjs');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 const dataArgument = process.argv.find((value) => value.startsWith('--classroom-data='));
@@ -124,7 +126,7 @@ function mediaPermissions() {
   };
 }
 function reportCallMedia(socket) {
-  if (socket.classroomCalls) send({type:'call-ready',...mediaPermissions()});
+  if (socket.mediaSharing) send({type:'call-ready',...mediaPermissions()});
 }
 function studentState(message) {
   return { serverUrl: settings.serverUrl, hasBinding: !!settings.encryptedToken, device: currentDevice,
@@ -132,13 +134,12 @@ function studentState(message) {
 }
 function emitState(message) {
   if (quitting || !control || control.isDestroyed()) return;
-  if (currentDevice?.schoolState === 'paused') message = '学校已停用，请由本校管理员验证后退出学生端';
+  if (currentDevice?.classroomStatus === 'paused') message = '该班级已暂停连接';
   if (controlReady) sendToWindow(control, 'state', studentState(message));
   if (sharingCount === 0 && !calls?.state() && tray && !tray.isDestroyed()) tray.setToolTip(`教室连接学生端 · ${connection?.readyState === WebSocket.OPEN ? '在线' : '离线'}`);
 }
 function bindingInvalid(error) {
-  return error.status === 401 && (error.code === 'device-binding-invalid' ||
-    error.message === '设备绑定已失效，请联系学校管理员');
+  return error.status === 401 && error.code === 'device-binding-invalid';
 }
 function clearBinding(message) {
   const unbound = { ...settings, encryptedToken: null, allowMicrophone: false, allowCamera: false, installationConsentPending: false };
@@ -251,9 +252,7 @@ function connectDevice() {
         notificationChain = notificationChain.then(() => notification(message)).catch(() => send({ type: 'ack', messageId: message.id, status: 'failed' }));
       } else if (message.type === 'ready') {
         socket.mediaSharing = message.mediaSharing;
-        socket.classroomCalls = message.classroomCalls;
         reportCallMedia(socket);
-        if (message.imageNotifications) send({type:'image-notifications-ready', imageDuration:true});
         for (const entry of inbox.entries.filter((item) => item.needsAck).slice(-200)) receipt(entry);
       } else if (message.type === 'media-sharing') {
         socket.mediaSharing = message.mediaSharing;
@@ -274,7 +273,7 @@ function connectDevice() {
       } else if (['watch-start', 'watch-end', 'watch-probe', 'watch-extra', 'watch-microphone', 'watch-visibility', 'signal', 'quality'].includes(message.type)) {
         if (controlReady) sendToWindow(control, 'signal', message);
       }
-    } catch { emitState('收到无效消息，请联系学校管理员'); }
+    } catch { emitState('收到无效消息，请联系班主任'); }
   });
 }
 async function requestApi(route, body, authenticated = false) {
@@ -296,8 +295,15 @@ async function poll() {
   polling = true;
   const expectedToken = settings.encryptedToken;
   try {
-    const { device } = await requestApi('/devices/me', null, true);
+    const binding = await requestApi('/devices/me', null, true);
     if (quitting || settings.encryptedToken !== expectedToken) return;
+    if (binding.protocol !== protocol) {
+      currentDevice = null;
+      connection?.close();
+      emitState('请使用教室连接首版服务端');
+      return;
+    }
+    const { device } = binding;
     const previousStatus = currentDevice?.status;
     if (device.status === 'approved' && settings.installationConsentPending) {
       const approved = { ...settings, installationConsentPending: false };
@@ -306,20 +312,18 @@ async function poll() {
     }
     currentDevice = device;
     pollFailures=0;nextPollAt=0;
-    if (device.status === 'approved' && previousStatus !== 'approved' && (previousStatus === 'pending' || !managementRequested)) control.hide();
-    if (device.status === 'pending' && previousStatus === undefined && !process.argv.includes('--background')) control.show();
-    if (['paused','closed'].includes(device.schoolState)) { calls?.close(); connection?.close(); }
-    else if (device.status === 'approved'&&controlReady&&captureReady()) connectDevice();
-    if(device.status==='approved' && device.schoolState!=='closed')updater?.check();
-    if(device.schoolState!=='closed' && diagnostics && Date.now()-lastReport>30000) {
+    if (device.status === 'approved' && previousStatus !== 'approved' && !managementRequested) control.hide();
+    if (device.status === 'approved'&&controlReady&&captureReady()) connectDevice();
+    if(device.status==='approved')updater?.check();
+    if(diagnostics && Date.now()-lastReport>30000) {
       lastReport=Date.now();
       requestApi('/devices/heartbeat',diagnostics.snapshot(),true).catch(()=>{});
     }
-    emitState(device.status === 'pending' ? '接入申请已提交，等待学校管理员批准' : undefined);
+    emitState();
   } catch (error) {
     if (quitting || settings.encryptedToken !== expectedToken) return;
     if (bindingInvalid(error)) {
-      try { clearBinding('设备绑定已失效，请重新申请接入'); }
+      try { clearBinding('设备绑定已失效，请重新扫码绑定'); }
       catch (failure) { emitState(failure.message); }
     } else {
       pollFailures++;nextPollAt=Date.now()+Math.min(60000,5000*2**Math.min(pollFailures-1,4))+Math.floor(Math.random()*1000);
@@ -354,14 +358,28 @@ async function start() {
   settings = loadJSON(settingsPath(), { serverUrl: defaultServer, encryptedToken: null });
   if (!settings.serverUrl && !settings.encryptedToken) settings.serverUrl = defaultServer;
   writeJSON(settingsPath(), settings);
-  if (app.isPackaged) settings = consumeInstallationConsent(app.getPath('userData'), settings, (value) => writeJSON(settingsPath(), value));
+  if (app.isPackaged) settings = consumeInstallationConsent(app.getPath('userData'), settings, (value, {resetBinding}) => {
+    if (resetBinding) {
+      let previous;
+      try { previous = loadJSON(journalPath(), null); }
+      catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+      const entries = Array.isArray(previous?.entries) ? previous.entries : [];
+      for (const entry of entries) {
+        if (entry?.kind !== 'voice' || !/^[a-f0-9-]{36}$/.test(entry.id)) continue;
+        const file = audioPath(entry.id);
+        if (existsSync(file)) unlinkSync(file);
+      }
+      writeJSON(journalPath(), { entries: [] });
+    }
+    writeJSON(settingsPath(), value);
+  });
   diagnostics=createDiagnostics(app.getVersion(),mediaPermissions);
   screenshots=createImageWindow();
   calls=createStudentCalls({
     send,sendToWindow,
     canUse:mode => {
       const {microphone,camera}=mediaPermissions();
-      return captureReady() && currentDevice?.schoolState === 'active' && connection?.readyState === WebSocket.OPEN &&
+      return captureReady() && currentDevice?.classroomStatus === 'active' && connection?.readyState === WebSocket.OPEN &&
         microphone && (mode !== 'video' || camera);
     },
     onState:() => { emitState(); updateSharing(); },
@@ -370,7 +388,7 @@ async function start() {
   updater=createUpdater({app,origin:()=>settings.serverUrl,userData:app.getPath('userData'),request:route=>requestApi(route,null,true),busy:()=>screenshots.busy()||sharingCount>0||!!calls.state()||!!activeVoice||inbox?.entries.some(entry=>entry.kind==='voice'&&entry.status==='received'),report:value=>diagnostics.update(value),
     reportInstalling:version=>requestApi('/devices/update-installing',{version},true),
     reportDownloaded:version=>requestApi('/devices/update-downloaded',{version},true),
-    notifyAvailable:Notification.isSupported()?version=>new Notification({title:'教室连接有新版本可以更新',body:`版本 ${version} 已可用，请联系学校管理员或等待自动更新。`,silent:true}).show():undefined
+    notifyAvailable:Notification.isSupported()?version=>new Notification({title:'教室连接有新版本可以更新',body:`版本 ${version} 已可用，请联系班主任或等待自动更新。`,silent:true}).show():undefined
   });
   inbox = loadJSON(journalPath(), { entries: [] });
   for (const entry of inbox.entries) if (entry.status === 'playing') {
@@ -411,10 +429,19 @@ async function start() {
       callback(primary ? { video: primary, audio: 'loopback' } : null);
     } catch { callback(null); }
   });
+  const pairing=createPairing({
+    getSettings:()=>settings,
+    saveSettings(value){writeJSON(settingsPath(),value);settings=value;},
+    safeStorage,request:requestApi,onBound:poll,
+  });
   ipcMain.handle('student-command', async (event, command, payload = {}) => {
     if (event.sender !== control.webContents) throw new Error('无效调用来源');
     switch (command) {
       case 'state': return studentState();
+      case 'pairing-start': return pairing('start',payload);
+      case 'pairing-status': return pairing('status');
+      case 'pairing-confirm': return pairing('confirm',payload);
+      case 'pairing-cancel': return pairing('cancel');
       case 'media-permissions': return mediaPermissions();
       case 'diagnostics': {
         const value={};
@@ -430,11 +457,11 @@ async function start() {
         try {
           authorization=await requestApi('/devices/admin-authorize', { action:payload.action, username: payload.username, password: payload.password,authorization:payload.authorization }, true);
         } catch (failure) {
-          if ((unbinding || currentDevice?.schoolState === 'closed') && bindingInvalid(failure)) {
-            if (settings.encryptedToken === expectedToken) clearBinding('设备绑定已失效，请重新申请接入');
+          if (unbinding && bindingInvalid(failure)) {
+            if (settings.encryptedToken === expectedToken) clearBinding('设备绑定已失效，请重新扫码绑定');
             return { ok: true, unbound: true };
           }
-          if ((unbinding || currentDevice?.schoolState === 'closed') && (!failure.status || failure.status >= 500)) {
+          if (unbinding && (!failure.status || failure.status >= 500)) {
             throw new Error('无法确认解绑结果。请检查网络后重新验证并重试。');
           }
           throw failure;
@@ -444,47 +471,25 @@ async function start() {
           throw new Error('设备绑定已变化，请重新验证');
         }
         if(!authorization.ok)throw new Error('管理员身份未验证');
-        if (payload.action === 'verify') return { ok: true,authorization:authorization.authorization,exitOnly:authorization.exitOnly === true,unbindOnly:authorization.unbindOnly === true };
+        if (payload.action === 'verify') return { ok: true,authorization:authorization.authorization };
         if (unbinding) {
-          clearBinding('本机绑定已解除，请重新申请接入');
+          clearBinding('本机绑定已解除，请重新扫码绑定');
           return { ok: true, unbound: true };
         }
         setImmediate(() => app.quit());
         return { ok: true };
       }
       case 'request-exit': {
-        if (settings.encryptedToken && currentDevice?.status !== 'pending') throw new Error('已绑定设备需由本校学校管理员授权退出');
+        if (settings.encryptedToken) throw new Error('已绑定设备需由班主任授权退出');
         setImmediate(() => app.quit());
         return { ok: true };
       }
       case 'configure': {
-        if (settings.encryptedToken) throw new Error('设备已绑定，请先联系管理员处理设备替换');
+        if (settings.encryptedToken) throw new Error('请先由班主任解除本机绑定');
+        if (settings.pairing) throw new Error('请先取消当前的二维码绑定');
         settings.serverUrl = platformOrigin(payload.serverUrl);
         writeJSON(settingsPath(), settings);
         emitState();
-        return { ok: true };
-      }
-      case 'search': return requestApi(`/schools/search?q=${encodeURIComponent(payload.query)}`);
-      case 'classrooms': return requestApi(`/schools/${encodeURIComponent(payload.schoolId)}/classrooms`);
-      case 'apply': {
-        if (settings.encryptedToken) throw new Error('已有设备接入申请，请等待管理员处理');
-        if (!safeStorage.isEncryptionAvailable()) throw new Error('系统凭据保护不可用，暂时无法保存设备绑定');
-        const result = await requestApi('/devices/apply', { schoolId: payload.schoolId, classroomId: payload.classroomId, name: payload.name });
-        if (!settings.installationConsentPending) {
-          settings.allowMicrophone = false;
-          settings.allowCamera = false;
-        }
-        settings.encryptedToken = safeStorage.encryptString(result.token).toString('base64');
-        writeJSON(settingsPath(), settings);
-        await poll();
-        return { ok: true };
-      }
-      case 'cancel': {
-        await requestApi('/devices/cancel', {}, true);
-        settings.encryptedToken = null;
-        currentDevice = null;
-        writeJSON(settingsPath(), settings);
-        emitState('已取消申请，请重新选择学校与班级');
         return { ok: true };
       }
       default: throw new Error('未知操作');

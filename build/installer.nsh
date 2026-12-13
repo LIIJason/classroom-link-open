@@ -2,14 +2,24 @@
 !ifndef BUILD_UNINSTALLER
 !include MUI2.nsh
 Var ClassroomConsentConfirmed
+Var ClassroomPreviousAgreement
+Var ClassroomReplacingInstallation
 !macro customInstallMode
   StrCpy $isForceCurrentInstall "1"
 !macroend
 !macro customInit
+  StrCpy $ClassroomPreviousAgreement 0
+  ReadRegDWORD $ClassroomPreviousAgreement HKCU "Software\ClassroomLink\InstallationConsent" "AgreementVersion"
+  StrCpy $ClassroomReplacingInstallation 0
+  ReadRegStr $R1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $R1 != ""
+  ${AndIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
+    StrCpy $ClassroomReplacingInstallation 1
+  ${ElseIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    StrCpy $ClassroomReplacingInstallation 1
+  ${EndIf}
   ${If} ${Silent}
-    StrCpy $0 0
-    ReadRegDWORD $0 HKCU "Software\ClassroomLink\InstallationConsent" "AgreementVersion"
-    ${If} $0 < 1
+    ${If} $ClassroomPreviousAgreement < 1
       SetErrorLevel 10
       Quit
     ${EndIf}
@@ -61,7 +71,13 @@ Var ClassroomConsentConfirmed
     ClearErrors
     FileOpen $0 "$APPDATA\classroom-platform\installation-media-consent.ini" w
     ${IfNot} ${Errors}
-      FileWrite $0 "version=2$\r$\nagreement=1$\r$\nmicrophone=1$\r$\ncamera=1$\r$\n"
+      # A removed install has neither the consent record nor the installed executable.
+      ${If} $ClassroomPreviousAgreement < 1
+      ${AndIf} $ClassroomReplacingInstallation == 0
+        FileWrite $0 "version=3$\r$\nagreement=1$\r$\nmicrophone=1$\r$\ncamera=1$\r$\n"
+      ${Else}
+        FileWrite $0 "version=2$\r$\nagreement=1$\r$\nmicrophone=1$\r$\ncamera=1$\r$\n"
+      ${EndIf}
       FileClose $0
     ${EndIf}
     ${If} ${Errors}

@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {_electron, chromium, devices} from 'playwright';
-import {setup} from './helpers.js';
+import { bindStudent, setup } from './helpers.js';
 
 async function until(check) {
   for (let i = 0; i < 150; i++) {
@@ -17,9 +17,8 @@ async function until(check) {
 
 test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭', {skip:process.platform !== 'win32', timeout:90_000}, async t => {
   const turnUrl=process.env.CLASSROOM_TEST_TURN_URL;
-  const {application,school,origin}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
-  const admin=await school('classroom-image-admin','课堂截图测试学校');
-  const classroom=(await admin('/classrooms',{name:'课堂截图测试班'})).body;
+  const {application,teacher,origin}=await setup(t,turnUrl ? {turnUrls:[turnUrl],turnSecret:'classroom-test-turn-secret'} : {});
+  const admin=await teacher('classroom-image-owner');
   const env={...process.env,CLASSROOM_SERVER:origin};
   delete env.ELECTRON_RUN_AS_NODE;
   const student=await _electron.launch({
@@ -51,15 +50,9 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
       return videoStream(256,144);
     };
   });
-  await control.getByLabel('学校完整名称或关键词').fill('课堂截图测试学校');
-  await control.getByRole('button',{name:'搜索学校',exact:true}).click();
-  await control.getByLabel('学校',{exact:true}).selectOption({label:'课堂截图测试学校 · 四川省成都市'});
-  await control.getByLabel('班级',{exact:true}).selectOption(classroom.id);
-  await control.getByRole('button',{name:'提交接入申请',exact:true}).click();
-  await control.getByText('等待学校管理员批准接入',{exact:true}).waitFor();
-  const {id:deviceId}=(await admin('/devices')).body.devices[0];
-  assert.equal((await admin('/devices/approval',{deviceIds:[deviceId],replace:false})).status,200);
-  await until(async()=>(await admin('/diagnostics')).body.devices[0]?.online);
+  const {classroomId}=await bindStudent(control,admin,'课堂截图测试班');
+  const classroom={id:classroomId};
+  await until(async()=>(await admin('/classrooms')).body.classrooms[0]?.online);
   assert.equal((await admin(`/classrooms/${classroom.id}/media-sharing`, {camera:true,microphone:false})).status,200);
   await until(()=>control.evaluate(async()=>(await window.student.command('media-permissions')).camera));
 

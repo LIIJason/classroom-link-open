@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HttpError, requireRole, sessionUser } from './auth.js';
+import { HttpError, redactAccountEmails, requireRole, sessionUser } from './auth.js';
 import { authorizedClassroom } from './teachers.js';
 
 export function createClassroomCalls(database, { send, devices, iceServers, canStart }) {
@@ -16,15 +16,15 @@ export function createClassroomCalls(database, { send, devices, iceServers, canS
   }
 
   function authorize(call) {
-    const user = requireRole({user:sessionUser(database, call.request)}, 'school_admin', 'teacher');
+    const user = requireRole({user:sessionUser(database, call.request)}, 'teacher');
     authorizedClassroom(database, user, call.classroomId);
     const binding = approvedDevice.get(call.classroomId);
     if (!binding || binding.id !== call.deviceId || devices.get(binding.id) !== call.student) {
       throw new HttpError(409, '教室设备连接已变更');
     }
     const settings = classroomSettings.get(call.classroomId);
-    if (!settings.allow_calls) throw new HttpError(409, '学校尚未为该班级开启通话');
-    if (!call.student.callMedia) throw new HttpError(409, '学生端需要更新后才能通话');
+    if (!settings.allow_calls) throw new HttpError(409, '班主任尚未为该班级开启通话');
+    if (!call.student.callMedia) throw new HttpError(409, '学生端尚未就绪，请稍后重试');
     if (settings.share_microphone === 0 || !call.student.callMedia.microphone) throw new HttpError(409, '该班级未开启教室麦克风共享');
     if (call.mode === 'video' && (settings.share_camera === 0 || !call.student.callMedia.camera)) {
       throw new HttpError(409, '该班级未开启教室摄像头共享');
@@ -32,7 +32,7 @@ export function createClassroomCalls(database, { send, devices, iceServers, canS
   }
 
   function begin(connection, request, message) {
-    const user = requireRole({user:sessionUser(database, request)}, 'school_admin', 'teacher');
+    const user = requireRole({user:sessionUser(database, request)}, 'teacher');
     const { classroomId, mode } = message;
     if (typeof classroomId !== 'string' || !['voice','video'].includes(mode)) throw new HttpError(400, '无效的通话请求');
     authorizedClassroom(database, user, classroomId);
@@ -41,7 +41,7 @@ export function createClassroomCalls(database, { send, devices, iceServers, canS
     if (!student) throw new HttpError(409, '学生端离线');
     const call = {
       id:randomUUID(), classroomId, mode, student, deviceId:binding.id, teacher:connection,
-      teacherId:user.id, teacherName:user.name, request, stage:'preparing', connected:new Set(),
+      teacherId:user.id, teacherName:redactAccountEmails(user.name), request, stage:'preparing', connected:new Set(),
     };
     authorize(call);
     if ([...calls.values()].some(active => active.student === student || active.teacherId === user.id)) {

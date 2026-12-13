@@ -1,10 +1,16 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import { HttpError, requireRole, text, credentials, findLoginAccount, loginIdentifier, hashPassword, verifyPassword, newToken, hashToken, revokeAccountSessions } from './auth.js';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findLoginAccount, hashToken, HttpError, loginIdentifier, redactAccountEmails, requireRole, revokeAccountSessions, text } from './auth.js';
 import { transaction } from './database.js';
+import { clearClassroomAccess } from './classrooms.js';
 
-export function recordAudit(db, actor, school, action, detail) {
-  db.prepare('INSERT INTO audit_log VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(randomUUID(), actor.id, actor.username, school?.id ?? null, school?.name ?? null, action, JSON.stringify(detail), Date.now());
+const bundledGuideDirectory = fileURLToPath(new URL('./platform-guide/', import.meta.url));
+const platformGuideImages = new Set(['guide-teacher-accounts.png', 'guide-platform-rollout.png']);
+
+export function recordAudit(db, actor, action, detail) {
+  db.prepare('INSERT INTO audit_log VALUES (?, ?, ?, ?, ?, ?)').run(randomUUID(), actor.id, redactAccountEmails(actor.username), action, JSON.stringify(detail), Date.now());
 }
 export function validateWatchLimit(value) {
   if (value !== null && (!Number.isSafeInteger(value) || value < 1)) {
@@ -13,214 +19,189 @@ export function validateWatchLimit(value) {
   return value;
 }
 
-export function assertClassCapacity(db, schoolId) {
-  const school = db.prepare('SELECT max_classes FROM schools WHERE id = ?').get(schoolId);
-  const count = db.prepare("SELECT COUNT(*) AS count FROM classrooms WHERE school_id = ? AND status != 'deleted'").get(schoolId).count;
-  if (count >= school.max_classes) throw new HttpError(409, '学校班级数量已达限额，请联系平台管理员');
-}
-
-export function platformRoutes(db, hub, options) {
+export function platformRoutes(db, hub, guideDirectory = process.env.CLASSROOM_PLATFORM_GUIDE_DIR || bundledGuideDirectory) {
   const router = Router();
-  const schoolById = id => {
-    const school = db.prepare('SELECT * FROM schools WHERE id = ?').get(id);
-    if (!school) throw new HttpError(404, '学校不存在');
-    return school;
-  };
-  async function sensitive(request, school) {
-    const reason = text(request.body.reason, '操作原因或身份核实依据', 5, 500);
-    if (request.body.confirmName !== school.name) throw new HttpError(409, '请输入完整学校名称确认');
-    const account = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(request.user.id);
-    if (typeof request.body.adminPassword !== 'string' || request.body.adminPassword.length > 128 || !await verifyPassword(request.body.adminPassword, account.password_hash)) throw new HttpError(403, '平台管理员密码不正确');
-    if (!db.prepare("SELECT 1 FROM users WHERE id = ? AND active = 1 AND role = 'platform_admin' AND password_hash = ?").get(request.user.id, account.password_hash)) throw new HttpError(403, '管理员登录状态已变更');
-    return reason;
+  const guideRoot = resolve(guideDirectory);
+  function sendGuideFile(response, next, filename) {
+    response.sendFile(filename, { root: guideRoot }, error => {
+      if (error) next(error.status === 404 ? new HttpError(404, '尚未部署平台管理指南或配图') : error);
+    });
   }
-  function revokeSchool(id) {
-    db.prepare('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE school_id = ?)').run(id);
-    db.prepare("UPDATE messages SET status = 'unknown', audio = NULL WHERE status = 'pending' AND classroom_id IN (SELECT id FROM classrooms WHERE school_id = ?)").run(id);
-    db.prepare('DELETE FROM account_links WHERE school_id = ?').run(id);
-    db.prepare('DELETE FROM school_admin_invitations WHERE school_id=?').run(id);
-    for(const table of ['email_challenges','email_password_resets','mfa_recoveries','device_admin_sessions']) {
-      db.prepare(`DELETE FROM ${table} WHERE user_id IN (SELECT id FROM users WHERE school_id=?)`).run(id);
+  router.get('/platform/guide', (request,response,next) => {
+    requireRole(request,'platform_admin');
+    sendGuideFile(response, next, 'index.html');
+  });
+  router.get('/platform/guide/assets/:filename', (request,response,next) => {
+    requireRole(request,'platform_admin');
+    const { filename } = request.params;
+    if (!platformGuideImages.has(filename)) throw new HttpError(404,'指南配图不存在');
+    sendGuideFile(response, next, filename);
+  });
+  const ownedClasses = db.prepare(`SELECT c.id,c.name,p.reclaimed FROM classrooms c
+    LEFT JOIN classroom_takeovers p ON p.classroom_id=c.id
+    WHERE c.owner_id=? AND c.status='active' ORDER BY c.name,c.id`);
+  const devicesForBan = db.prepare("SELECT id,name FROM devices WHERE classroom_id=? AND status='approved' ORDER BY id");
+  const grantsForBan = db.prepare('SELECT user_id FROM grants WHERE classroom_id=? AND user_id<>? ORDER BY user_id');
+  const requestsForBan = db.prepare("SELECT user_id FROM classroom_join_requests WHERE classroom_id=? AND status='pending' ORDER BY user_id");
+  function banClassImpact(room,userId) {
+    const devices=devicesForBan.all(room.id);
+    const members=grantsForBan.all(room.id,userId);
+    const requests=requestsForBan.all(room.id);
+    return {...room,devices,teacherCount:members.length,pendingCount:requests.length,
+      revision:hashToken(JSON.stringify([room.id,room.name,devices,members,requests]))};
+  }
+  router.post('/platform/teachers/search', (request,response)=>{
+    requireRole(request,'platform_admin');
+    const query = typeof request.body.query === 'string' ? request.body.query.trim().slice(0,254).toLowerCase() : '';
+    const status = request.body.status ?? 'all';
+    const page = request.body.page ?? 1;
+    if (!['all','active','banned'].includes(status) || !Number.isSafeInteger(page) || page<1 || page>100000) {
+      throw new HttpError(400,'账号筛选条件无效');
     }
-  }
-  function deviceCounts(schoolId) {
-    return { ...db.prepare(`SELECT COUNT(*) FILTER (WHERE d.status='approved') AS boundDevices,
-      COUNT(*) FILTER (WHERE d.status='pending') AS pendingApplications
-      FROM devices d JOIN classrooms c ON c.id=d.classroom_id
-      WHERE c.school_id=? AND d.status IN ('approved','pending')`).get(schoolId) };
-  }
+    const rows = db.prepare(`SELECT u.id, CASE WHEN er.user_id IS NULL THEN u.username END AS username,
+      e.email,u.active
+      FROM users u LEFT JOIN administrator_emails e ON e.user_id=u.id
+      LEFT JOIN email_registered_users er ON er.user_id=u.id
+      WHERE u.role='teacher' AND (?='all' OR u.active=(?='active'))
+      AND (?='' OR (er.user_id IS NULL AND instr(lower(u.username),?)>0) OR instr(lower(e.email),?)>0)
+      ORDER BY u.created_at DESC,u.id LIMIT 31 OFFSET ?`).all(status,status,query,query,query,(page-1)*30);
+    response.json({teachers:rows.slice(0,30),hasNext:rows.length>30});
+  });
 
-  router.get('/platform/schools', (request, response) => {
-    requireRole(request, 'platform_admin');
-    const query = typeof request.query.q === 'string' ? request.query.q.trim().slice(0, 100) : '';
-    const schools = db.prepare(`SELECT id,name,region,contact,phone,status,lifecycle,closed_at AS closedAt,max_classes AS maxClasses,max_devices AS maxDevices,NULLIF(max_watches,-1) AS maxWatches,created_at AS createdAt FROM schools WHERE instr(name,?) > 0 OR instr(region,?) > 0 ORDER BY created_at DESC`).all(query, query).map(school => {
-      const devices = db.prepare("SELECT d.id FROM devices d JOIN classrooms c ON c.id = d.classroom_id WHERE c.school_id = ? AND d.status = 'approved'").all(school.id);
-      return { ...school, classroomCount: db.prepare("SELECT COUNT(*) AS count FROM classrooms WHERE school_id = ? AND status != 'deleted'").get(school.id).count, onlineDevices: devices.filter(device => hub.isOnline(device.id)).length, watches: hub.schoolWatchCount(school.id), administrators: db.prepare("SELECT u.id,COALESCE(e.email,u.username) AS username,u.name,u.active FROM users u LEFT JOIN administrator_emails e ON e.user_id=u.id WHERE u.school_id=? AND u.role='school_admin'").all(school.id) };
-    });
-    response.json({ schools });
+  router.get('/platform/teachers/:id/ban-impact', (request,response)=>{
+    requireRole(request,'platform_admin');
+    const userId=request.params.id;
+    if (!db.prepare("SELECT 1 FROM users WHERE id=? AND role='teacher' AND active=1").get(userId)) throw new HttpError(404,'该老师账号当前不可封禁');
+    const personalGrantCount=db.prepare(`SELECT COUNT(*) AS count FROM grants g JOIN classrooms c ON c.id=g.classroom_id
+      WHERE g.user_id=? AND c.owner_id<>? AND c.status='active'`).get(userId,userId).count;
+    response.json({personalGrantCount,classrooms:ownedClasses.all(userId).map(room=>banClassImpact(room,userId))});
   });
-  router.get('/platform/schools/:id/unbind-preview', (request, response) => {
-    requireRole(request, 'platform_admin');
-    const school = schoolById(request.params.id);
-    const lifecycle = request.query.action === 'unbind' ? 'closed' : 'active';
-    if (school.status !== 'approved' || school.lifecycle !== lifecycle) throw new HttpError(409, '学校状态已变化，请刷新');
-    response.set('Cache-Control', 'no-store').json(deviceCounts(school.id));
-  });
-  router.post('/platform/schools/:id/manage', async (request, response) => {
-    const actor = requireRole(request, 'platform_admin');
-    let school = schoolById(request.params.id);
-    const { action } = request.body;
-    if (!['edit','pause','pause-unbind','unbind','resume','limits','close','restore','purge'].includes(action)) throw new HttpError(400, '无效学校操作');
-    let reason = text(request.body.reason, '操作原因', 5, 500);
-    if (['close','purge'].includes(action)) reason = await sensitive(request, school);
-    const pausing = action === 'pause' || action === 'pause-unbind';
-    const revokeAccess = pausing || action === 'close' || action === 'purge';
-    transaction(db, () => {
-      school = schoolById(school.id);
-      if (school.status !== 'approved') throw new HttpError(409, '请先审批学校，学校申请不能执行此管理操作');
-      if (action === 'edit') {
-        if (school.lifecycle === 'closed') throw new HttpError(409, '已注销学校不可修改资料');
-        const values = { name: text(request.body.name,'学校名称',2,100), region: text(request.body.region,'所在地区',2,100), contact: text(request.body.contact,'联系人',2,40), phone: text(request.body.phone,'电话',7,32) };
-        if (!/^[+\d ()-]+$/.test(values.phone)) throw new HttpError(400, '联系电话格式不正确');
-        db.prepare('UPDATE schools SET name=?,region=?,contact=?,phone=? WHERE id=?').run(values.name, values.region, values.contact, values.phone, school.id);
-        recordAudit(db, actor, school, action, { reason, before: { name: school.name, region: school.region, contact: school.contact, phone: school.phone }, after: values });
-      } else if (action === 'limits') {
-        const { maxClasses, maxDevices, maxWatches } = request.body;
-        validateWatchLimit(maxWatches);
-        if (![maxClasses,maxDevices].every(value => Number.isInteger(value) && value >= 1 && value <= 5000)) throw new HttpError(400, '限额需为1至5000的整数');
-        db.prepare('UPDATE schools SET max_classes=?,max_devices=?,max_watches=? WHERE id=?').run(maxClasses,maxDevices,maxWatches??-1,school.id);
-        recordAudit(db, actor, school, action, { reason, maxClasses,maxDevices,maxWatches });
-      } else {
-        if (pausing && school.lifecycle !== 'active' || action === 'resume' && school.lifecycle !== 'paused' || action === 'close' && school.lifecycle !== 'paused') throw new HttpError(409, '学校状态已变化，请刷新；注销前必须先停用');
-        if (action === 'restore' && (school.lifecycle !== 'closed' || school.closed_at <= Date.now() - 30*86400000)) throw new HttpError(409, '学校不在30天恢复期内');
-        if (action === 'purge' && (school.lifecycle !== 'closed' || school.closed_at > Date.now() - 30*86400000)) throw new HttpError(409, '注销保留期未满30天，暂不能永久删除');
-        const detail = { reason };
-        if (action === 'pause-unbind' || action === 'unbind') {
-          if (action === 'unbind' && school.lifecycle !== 'closed') throw new HttpError(409, '学校状态已变化，请刷新');
-          const counts = deviceCounts(school.id);
-          const confirmed = request.body.confirmedCounts;
-          if (confirmed?.boundDevices !== counts.boundDevices || confirmed?.pendingApplications !== counts.pendingApplications) {
-            throw new HttpError(409, '受影响数量已变化或尚未确认，请核对后再次确认');
+
+  router.post('/platform/teachers/:id/status', (request,response)=>{
+    const actor = requireRole(request,'platform_admin');
+    const {active,revokePersonalGrants=false,reclaim=[]} = request.body;
+    if (typeof active !== 'boolean' || typeof revokePersonalGrants !== 'boolean' || !Array.isArray(reclaim) ||
+        reclaim.some(room=>!room || ['id','confirmName','revision'].some(key=>typeof room[key]!=='string')) ||
+        (active && (reclaim.length || revokePersonalGrants))) throw new HttpError(400,'请选择有效的账号状态和班级处理方式');
+    const userId = request.params.id;
+    const reclaimed = new Map();
+    const changed = transaction(db,()=>{
+      const teacher = db.prepare("SELECT active FROM users WHERE id=? AND role='teacher'").get(userId);
+      if (!teacher) throw new HttpError(404,'老师账号不存在');
+      if (Boolean(teacher.active)===active) {
+        if (reclaim.length) throw new HttpError(409,'账号状态已变化，请刷新后重新核对');
+        return false;
+      }
+      const rooms = active ? [] : ownedClasses.all(userId);
+      for (const item of reclaim) {
+        const room = rooms.find(entry=>entry.id===item.id);
+        if (!room || room.reclaimed || reclaimed.has(item.id) || item.confirmName!==room.name ||
+            item.revision!==banClassImpact(room,userId).revision) {
+          throw new HttpError(409,'班级或影响范围已变化，请重新打开封禁确认');
+        }
+        reclaimed.set(item.id,[]);
+      }
+      db.prepare("UPDATE users SET active=? WHERE id=? AND role='teacher'").run(Number(active),userId);
+      if (!active) {
+        revokeAccountSessions(db,userId);
+        db.prepare('DELETE FROM classroom_invitations WHERE classroom_id IN (SELECT id FROM classrooms WHERE owner_id=?)').run(userId);
+        db.prepare('DELETE FROM device_pairings WHERE teacher_id=? AND classroom_id IS NULL').run(userId);
+        if (revokePersonalGrants) {
+          db.prepare('DELETE FROM grants WHERE user_id=?').run(userId);
+          db.prepare('DELETE FROM classroom_join_requests WHERE user_id=?').run(userId);
+        }
+        for (const room of rooms) {
+          const created = db.prepare(`INSERT OR IGNORE INTO classroom_takeovers
+            (classroom_id,former_owner_id,requested_at) VALUES (?,?,?)`).run(room.id,userId,Date.now());
+          if (created.changes) db.prepare('DELETE FROM classroom_transfers WHERE classroom_id=?').run(room.id);
+          if (reclaimed.has(room.id)) {
+            reclaimed.set(room.id,clearClassroomAccess(db,room.id));
+            db.prepare('UPDATE classroom_takeovers SET reclaimed=1 WHERE classroom_id=?').run(room.id);
           }
-          db.prepare(`UPDATE devices SET status=CASE status WHEN 'approved' THEN 'replaced' ELSE 'rejected' END
-            WHERE classroom_id IN (SELECT id FROM classrooms WHERE school_id=?) AND status IN ('approved','pending')`).run(school.id);
-          Object.assign(detail, counts);
         }
-        if (action === 'restore' || action === 'unbind') {
-          // Expire short-lived authorizations issued while closed.
-          db.prepare('DELETE FROM device_admin_sessions WHERE user_id IN (SELECT id FROM users WHERE school_id=?)').run(school.id);
-        }
-        if (revokeAccess) revokeSchool(school.id);
-        if (action === 'purge') {
-          db.prepare('DELETE FROM messages WHERE classroom_id IN (SELECT id FROM classrooms WHERE school_id=?)').run(school.id);
-          db.prepare('DELETE FROM grants WHERE user_id IN (SELECT id FROM users WHERE school_id=?) OR classroom_id IN (SELECT id FROM classrooms WHERE school_id=?)').run(school.id,school.id);
-          db.prepare('DELETE FROM devices WHERE classroom_id IN (SELECT id FROM classrooms WHERE school_id=?)').run(school.id);
-          db.prepare('DELETE FROM classrooms WHERE school_id=?').run(school.id);
-          db.prepare('DELETE FROM users WHERE school_id=?').run(school.id);
-          db.prepare('DELETE FROM schools WHERE id=?').run(school.id);
-        } else if (action !== 'unbind') {
-          const lifecycle = action === 'resume' ? 'active' : action === 'close' ? 'closed' : 'paused';
-          db.prepare('UPDATE schools SET lifecycle=?,closed_at=? WHERE id=?').run(lifecycle, action === 'close' ? Date.now() : null, school.id);
-        }
-        recordAudit(db, actor, school, action, detail);
+      } else {
+        db.prepare('DELETE FROM classroom_transfers WHERE classroom_id IN (SELECT classroom_id FROM classroom_takeovers WHERE former_owner_id=? AND reclaimed=0)').run(userId);
+        db.prepare('DELETE FROM classroom_takeovers WHERE former_owner_id=? AND reclaimed=0').run(userId);
       }
+      recordAudit(db,actor,active?'teacher-unbanned':'teacher-banned',{
+        userId,...(!active && {revokePersonalGrants,pendingClassroomIds:rooms.map(room=>room.id),reclaimedClassroomIds:[...reclaimed.keys()]}),
+      });
+      return true;
     });
-    if (revokeAccess || action === 'unbind') hub.invalidateSchool(school.id);
-    if (action === 'limits') hub.enforceSchoolLimits(school.id);
-    response.json({ ok: true });
+    if (changed && !active) {
+      hub.invalidateUser(userId);
+      for (const [id,devices] of reclaimed) {
+        hub.invalidateClassroom(id,'该班级已回收，等待新班主任接管');
+        hub.invalidateDevices(devices);
+      }
+    }
+    response.json({ok:true});
   });
 
-  router.post('/platform/schools/:id/account-link', async (request, response) => {
-    const actor = requireRole(request, 'platform_admin');
-    if(request.body.verified !== true) throw new HttpError(400,'请先核实学校联系人身份及交接授权');
-    let school = schoolById(request.params.id);
-    const reason = await sensitive(request, school);
-    const purpose = request.body.purpose;
-    if (!['reset','handover'].includes(purpose)) throw new HttpError(400, '无效账号操作');
-    const newAccount = purpose === 'handover' ? loginIdentifier(request.body.username) : null;
-    const name = purpose === 'handover' ? text(request.body.name,'新管理员姓名',2,40) : null;
-    const unusedHash = purpose === 'handover' ? await hashPassword(newToken()) : null;
-    school = schoolById(school.id);
-    if (school.status !== 'approved' || school.lifecycle === 'closed') throw new HttpError(409, '学校尚未开通或已注销');
-    const token = newToken(), expiresAt = Date.now() + (purpose === 'reset' ? 30*60000 : 24*3600000);
-    transaction(db, () => {
-      let target;
-      if (purpose === 'reset') {
-        target = db.prepare("SELECT id,username FROM users WHERE id=? AND school_id=? AND role='school_admin' AND active=1").get(request.body.userId,school.id);
-        if (!target) throw new HttpError(404, '在职学校管理员不存在');
-        db.prepare('DELETE FROM account_links WHERE user_id=?').run(target.id);
-      } else {
-        target = findLoginAccount(db,newAccount);
-        if (target && (target.school_id !== school.id || target.role !== 'teacher')) throw new HttpError(409, '该账号不能作为本校新管理员');
-        if (target && target.name!==name) throw new HttpError(400,'使用已有本校老师账号交接时，姓名须与该账号一致');
-        if (!target) {
-          if(newAccount.includes('@') || options.emailRegistration)throw new HttpError(400,'请选择已有的本校老师账号');
-          target = { id: randomUUID(), username: newAccount };
-          db.prepare("INSERT INTO users VALUES (?,?,?,?,'teacher',?,0,?)").run(target.id,target.username,name,unusedHash,school.id,Date.now());
-        }
-        db.prepare('DELETE FROM account_links WHERE school_id=?').run(school.id);
-      }
-      db.prepare('INSERT INTO account_links VALUES (?,?,?,?,?)').run(hashToken(token),target.id,school.id,purpose,expiresAt);
-      recordAudit(db,actor,school, purpose === 'reset' ? 'password-reset-link' : 'handover-link', { reason, username: target.username, expiresAt });
-    });
-    response.json({ url: `${options.publicOrigin ?? `http://${request.headers.host}`}/#account-reset/${token}`, expiresAt });
+  router.get('/platform/classroom-takeovers', (request,response)=>{
+    requireRole(request,'platform_admin');
+    const classrooms=db.prepare(`SELECT c.id,c.name,p.reclaimed,p.requested_at AS requestedAt,
+      COALESCE(CASE WHEN er.user_id IS NULL THEN u.username END, e.email) AS formerAccount,
+      d.name AS deviceName,
+      COALESCE(CASE WHEN ter.user_id IS NULL THEN tu.username END,te.email) AS targetAccount
+      FROM classroom_takeovers p JOIN classrooms c ON c.id=p.classroom_id AND c.owner_id=p.former_owner_id
+      JOIN users u ON u.id=p.former_owner_id
+      LEFT JOIN administrator_emails e ON e.user_id=u.id LEFT JOIN email_registered_users er ON er.user_id=u.id
+      LEFT JOIN devices d ON d.classroom_id=c.id AND d.status='approved'
+      LEFT JOIN classroom_transfers t ON t.id=p.transfer_id LEFT JOIN users tu ON tu.id=t.to_user
+      LEFT JOIN administrator_emails te ON te.user_id=tu.id LEFT JOIN email_registered_users ter ON ter.user_id=tu.id
+      WHERE c.status='active' ORDER BY p.requested_at,c.name`).all();
+    response.json({classrooms});
   });
-  router.post('/account-links/redeem', async (request, response) => {
-    const token = text(request.body.token,'重置标识',40,100);
-    const password = credentials({ username:'account', password:request.body.password }).password;
-    const hash = await hashPassword(password);
-    let invalidated = [];
-    let purpose;
-    transaction(db, () => {
-      const link = db.prepare("SELECT l.*,s.name AS school_name FROM account_links l JOIN schools s ON s.id=l.school_id WHERE token_hash=? AND expires_at>? AND s.status='approved' AND s.lifecycle!='closed'").get(hashToken(token),Date.now());
-      if (!link) throw new HttpError(410, '链接已失效、已使用或学校不可用，请联系平台管理员');
-      purpose=link.purpose;
-      const target = db.prepare('SELECT id,username,role,active FROM users WHERE id=?').get(link.user_id);
-      if (link.purpose === 'reset' && (target.role !== 'school_admin' || !target.active)) throw new HttpError(410, '管理员身份已变化，链接已失效');
-      if (link.purpose === 'handover') {
-        db.prepare('DELETE FROM school_admin_invitations WHERE school_id=?').run(link.school_id);
-        invalidated = db.prepare("SELECT id FROM users WHERE school_id=? AND role='school_admin'").all(link.school_id).map(user=>user.id);
-        for (const id of invalidated) {
-          db.prepare("UPDATE users SET active=0,role='teacher' WHERE id=?").run(id);
-          db.prepare('DELETE FROM grants WHERE user_id=?').run(id);
-          revokeAccountSessions(db,id);
-        }
-        db.prepare("UPDATE users SET role='school_admin',active=1 WHERE id=?").run(target.id);
-        db.prepare('DELETE FROM account_links WHERE school_id=?').run(link.school_id);
-      } else db.prepare('DELETE FROM account_links WHERE user_id=?').run(target.id);
-      db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(hash,target.id);
-      revokeAccountSessions(db,target.id);
-      invalidated.push(target.id);
-      recordAudit(db,target,{id:link.school_id,name:link.school_name},link.purpose === 'reset' ? 'password-reset-complete' : 'handover-complete', {});
+
+  router.post('/platform/classroom-takeovers/:id/assign', (request,response)=>{
+    const actor = requireRole(request,'platform_admin');
+    const account = loginIdentifier(request.body.account);
+    transaction(db,()=>{
+      const room=db.prepare(`SELECT c.id,c.name,p.former_owner_id AS formerOwner
+        FROM classroom_takeovers p JOIN classrooms c ON c.id=p.classroom_id AND c.owner_id=p.former_owner_id
+        WHERE c.id=? AND c.status='active'`).get(request.params.id);
+      if (!room) throw new HttpError(404,'该班级当前无需接管');
+      const target=findLoginAccount(db,account);
+      if (!target?.active || target.role!=='teacher' || target.id===room.formerOwner) throw new HttpError(404,'找不到可接任的其他老师账号');
+      // Also discard any transfer that predates a migrated ban.
+      db.prepare('DELETE FROM classroom_transfers WHERE classroom_id=?').run(room.id);
+      const transferId=randomUUID();
+      db.prepare('INSERT INTO classroom_transfers (id,classroom_id,from_user,to_user,keep_members,keep_former,requested_at) VALUES (?,?,?,?,1,0,?)')
+        .run(transferId,room.id,room.formerOwner,target.id,Date.now());
+      db.prepare('UPDATE classroom_takeovers SET transfer_id=? WHERE classroom_id=?').run(transferId,room.id);
+      recordAudit(db,actor,'classroom-takeover-assigned',{classroomId:room.id,classroom:room.name,targetId:target.id});
     });
-    invalidated.forEach(id=>hub.invalidateUser(id));
-    for(const id of invalidated)options.notifyAccount?.(id,...(purpose==='handover'
-      ? ['平台已完成学校管理员交接','平台已完成本校管理员交接。若有疑问，请联系平台管理员。']
-      : ['密码已重置','你的密码已通过平台管理员签发的重置链接更新。若非本人操作，请联系平台管理员。']));
-    response.json({ ok:true });
+    response.status(201).json({ok:true});
   });
   router.post('/server-protection/watch-limit', (request,response) => {
     const actor = requireRole(request,'platform_admin');
-    const maxWatches = validateWatchLimit(request.body.maxWatches);
+    const previous = hub.protectionStatus();
+    if (!Object.hasOwn(request.body,'maxWatches') && !Object.hasOwn(request.body,'maxRelayWatches')) {
+      throw new HttpError(400,'请填写总观看上限或中继观看上限');
+    }
+    const {maxWatches=previous.maxWatches,maxRelayWatches=previous.maxRelayWatches} = request.body;
+    validateWatchLimit(maxWatches);
+    if (maxRelayWatches !== null && (!Number.isSafeInteger(maxRelayWatches) || maxRelayWatches < 0)) {
+      throw new HttpError(400,'中继观看上限须为非负整数，或选择不限');
+    }
     transaction(db, () => {
       db.prepare('INSERT INTO platform_watch_limit VALUES (1,?) ON CONFLICT(id) DO UPDATE SET max_watches=excluded.max_watches').run(maxWatches);
-      recordAudit(db, actor, null, 'platform-watch-limit', { maxWatches });
+      db.prepare('INSERT INTO platform_relay_watch_limit VALUES (1,?) ON CONFLICT(id) DO UPDATE SET max_watches=excluded.max_watches').run(maxRelayWatches);
+      recordAudit(db, actor, 'platform-watch-limit', { maxWatches,maxRelayWatches });
     });
     response.json(hub.protectionStatus());
   });
   router.get(['/platform/audit','/watch-audit'], (request,response) => {
     const watching = request.path === '/watch-audit';
-    const actor = requireRole(request,...(watching ? ['platform_admin','school_admin'] : ['platform_admin']));
+    requireRole(request,'platform_admin');
     const page = Math.max(1,Math.min(100000,Number.parseInt(request.query.page,10)||1));
-    const schoolId = actor.schoolId ?? (typeof request.query.schoolId === 'string' ? request.query.schoolId : '');
-    const conditions = [watching ? "action IN ('watch-requested','watch-connected','watch-ended')" : "action NOT IN ('watch-requested','watch-connected','watch-ended')"];
-    if (schoolId) conditions.push('school_id=?');
-    const where = 'WHERE ' + conditions.join(' AND ');
-    const values = schoolId ? [schoolId] : [];
-    response.json({ page, total:db.prepare(`SELECT COUNT(*) AS n FROM audit_log ${where}`).get(...values).n, records:db.prepare(`SELECT id,actor_name AS actor,school_name AS school,action,detail,created_at AS createdAt FROM audit_log ${where} ORDER BY created_at DESC,id DESC LIMIT 50 OFFSET ?`).all(...values,(page-1)*50) });
+    const condition = watching ? "action IN ('watch-requested','watch-connected','watch-ended')" : "action NOT IN ('watch-requested','watch-connected','watch-ended')";
+    response.json({ page, total:db.prepare(`SELECT COUNT(*) AS n FROM audit_log WHERE ${condition}`).get().n, records:db.prepare(`SELECT id,actor_name AS actor,action,detail,created_at AS createdAt FROM audit_log WHERE ${condition} ORDER BY created_at DESC,id DESC LIMIT 50 OFFSET ?`).all((page-1)*50)
+      .map(record => ({...record,actor:redactAccountEmails(record.actor)})) });
   });
   router.get('/announcements', (request,response) => {
-    requireRole(request,'platform_admin','school_admin','teacher');
+    requireRole(request,'platform_admin','teacher');
     response.json({ announcements:db.prepare(`SELECT id,title,body,published,updated_at AS updatedAt FROM announcements ${request.user.role === 'platform_admin' ? '' : 'WHERE published=1'} ORDER BY updated_at DESC LIMIT 100`).all() });
   });
   router.post('/platform/announcements', (request,response) => {
@@ -229,7 +210,7 @@ export function platformRoutes(db, hub, options) {
     if (action === 'delete') {
       transaction(db,()=>{
         if (!db.prepare('DELETE FROM announcements WHERE id=?').run(typeof id==='string'?id:'').changes) throw new HttpError(404,'公告不存在');
-        recordAudit(db,actor,null,'announcement-delete',{id});
+        recordAudit(db,actor,'announcement-delete',{id});
       });
     } else if (action === 'save') {
       const title = text(request.body.title,'公告标题',1,100), body=text(request.body.body,'公告内容',1,4000);
@@ -239,7 +220,7 @@ export function platformRoutes(db, hub, options) {
         if(id) {
           if(!db.prepare('UPDATE announcements SET title=?,body=?,published=?,updated_at=? WHERE id=?').run(title,body,request.body.published?1:0,now,target).changes) throw new HttpError(404,'公告不存在');
         } else db.prepare('INSERT INTO announcements VALUES (?,?,?,?,?,?)').run(target,title,body,request.body.published?1:0,now,now);
-        recordAudit(db,actor,null,'announcement-save',{id:target,title,published:request.body.published});
+        recordAudit(db,actor,'announcement-save',{id:target,title,published:request.body.published});
       });
     } else throw new HttpError(400,'无效公告操作');
     response.json({ok:true});

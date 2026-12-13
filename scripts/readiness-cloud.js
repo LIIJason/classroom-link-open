@@ -1,8 +1,9 @@
+import protocol from '../student/protocol.cjs';
 // Owned-platform acceptance. Uses a labelled disposable classroom, no physical media.
 import assert from 'node:assert/strict';
 import {readFile,writeFile} from 'node:fs/promises';
 import {parseEnv} from 'node:util';
-import {createHash,randomUUID} from 'node:crypto';
+import {createHash,randomUUID,randomBytes} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {chromium} from 'playwright';
 const {verifyRelease}=createRequire(import.meta.url)('../student/release-trust.cjs');
@@ -20,8 +21,8 @@ function client(){
     const data=await response.json();assert.equal(response.status,expected,path+' status');return data;
   };return api;
 }
-const platform=client(),school=client(),teacher=client(),anonymous=client();
-let classroom,browser,admin;
+const platform=client(),teacher=client(),anonymous=client();
+let classroom,browser;
 try{
   await anonymous('/health');
   const releases=(await anonymous('/releases')).releases;
@@ -30,35 +31,37 @@ try{
   const envelope=await anonymous('/releases/'+version+'/manifest'),release=verifyRelease(envelope);
   assert.equal(release.sha256,expected.sha256);passed('public health and signed release manifest');
   await anonymous('/diagnostics',undefined,401);await anonymous('/platform/releases',undefined,401);passed('anonymous access rejected');
-  const login=await platform('/login',{username:env.ADMIN_USERNAME,password:env.ADMIN_PASSWORD});
-  await school('/login',{username:fixture.username,password:fixture.password});
-  await teacher('/login',{username:fixture.teacherUsername,password:fixture.teacherPassword});
-  admin=(await school('/me')).user;
-  await platform('/platform/releases');await school('/platform/releases',undefined,403);
+  await platform('/login',{username:env.ADMIN_USERNAME,password:env.ADMIN_PASSWORD});
+  const {user}=await teacher('/login',{username:fixture.teacherUsername,password:fixture.teacherPassword});
+  await platform('/platform/releases');await teacher('/platform/releases',undefined,403);
   await teacher('/diagnostics',undefined,403);
-  const liveRelease=(await platform('/platform/releases')).releases.find(r=>r.version===version);assert.equal(liveRelease.automaticEligible,true);
+  const liveRelease=(await platform('/platform/releases')).releases.find(r=>r.version===version);assert.ok(liveRelease);
   assert.equal(liveRelease.rollout.enabled,0);
   await platform('/platform/releases/'+version+'/rollout',{enabled:true,percentage:0});
   assert.equal((await platform('/platform/releases')).releases.find(r=>r.version===version).rollout.enabled,1);
   await platform('/platform/releases/'+version+'/rollout',{enabled:false,percentage:0});
   passed('account roles and manifest-authorized release availability');
-  const policy=await school('/school/update-settings');assert.equal(policy.automatic,0);
   const name='新版合成诊断验收 '+randomUUID().slice(0,8);
-  classroom=await school('/classrooms',{name},201);
-  const device=await anonymous('/devices/apply',{schoolId:admin.schoolId,classroomId:classroom.id,name:'合成诊断设备（无媒体）'},201);
-  await school('/devices/approval',{deviceIds:[device.id],replace:false});
-  const headers={Authorization:'Bearer '+device.token};
+  const proof=randomBytes(32).toString('base64url'),code=randomBytes(32).toString('base64url');
+  await anonymous('/device-pairings/start',{protocol,proof,code,name:'合成诊断设备（无媒体）'});
+  await teacher('/device-pairings/scan',{code,name});
+  const {classroomId}=await anonymous('/device-pairings/confirm',{proof,teacherId:user.id});
+  classroom={id:classroomId,name};
+  const policy=(await teacher('/classroom-memberships/'+classroomId)).updateSettings;
+  assert.equal(policy.automatic,0);
+  const headers={Authorization:'Bearer '+proof};
+  const {device}=await anonymous('/devices/me',undefined,200,headers);
   await anonymous('/devices/heartbeat',{version:version,os:'Windows 10',arch:'x64',microphoneAllowed:false,cameraAllowed:false,lastError:'none',cameraCount:0,microphoneCount:0,cpuPercent:5,memoryFreeMB:2048,uptimeSeconds:60,updateStatus:'idle',password:'synthetic-never-store',cameraNames:['synthetic-never-store']},200,headers);
-  const diagnostic=(await school('/diagnostics')).devices.find(d=>d.id===device.id);
+  const diagnostic=(await platform('/diagnostics')).devices.find(d=>d.id===device.id);
   assert.equal(diagnostic.diagnostics.version,version);assert.equal(JSON.stringify(diagnostic).includes('synthetic-never-store'),false);
-  await school('/diagnostics/'+device.id+'/export');
+  await platform('/diagnostics/'+device.id+'/export');
   const update=await anonymous('/devices/update?version='+version,undefined,200,headers);
   assert.equal(update.target,null);assert.equal(verifyRelease(update.current).version,version);
   passed('live synthetic heartbeat, export whitelist and update policy');
   browser=await chromium.launch({channel:'msedge',headless:true});
   const context=await browser.newContext(),page=await context.newPage();
   await page.goto(origin+'/downloads.html');await page.getByRole('heading',{name:'版本 '+version,exact:true}).waitFor();
-  for(const [api,route] of [[platform,'releases'],[school,'diagnostics']]){
+  for(const [api,route] of [[platform,'releases'],[platform,'diagnostics']]){
     const c=await browser.newContext();await c.addCookies([{name:'classroom_session',value:api.cookie.slice('classroom_session='.length),url:origin,httpOnly:true,secure:true,sameSite:'Strict'}]);
     const p=await c.newPage();await p.goto(origin+'/#'+route);
     if(route==='releases'){await p.getByRole('heading',{name:version,exact:true}).waitFor();assert.equal(await p.locator('[data-release-version="'+version+'"]').getByLabel('启用分批推送',{exact:true}).isDisabled(),false);}
@@ -74,7 +77,7 @@ try{
   passed('full public installer download size and SHA256');report.passed=true;
 }finally{
   await browser?.close();
-  if(classroom){await school('/classrooms/'+classroom.id+'/manage',{action:'delete',confirmName:classroom.name});report.syntheticClassroomDeleted=true;}
-  for(const api of [platform,school,teacher])if(api.cookie)await api('/logout',{}).catch(()=>{});
+  if(classroom){await teacher('/classrooms/'+classroom.id+'/manage',{action:'delete',confirmName:classroom.name});report.syntheticClassroomDeleted=true;}
+  for(const api of [platform,teacher])if(api.cookie)await api('/logout',{}).catch(()=>{});
   await writeFile('.data/qa/readiness-cloud-'+version+'.json',JSON.stringify(report,null,2));
 }

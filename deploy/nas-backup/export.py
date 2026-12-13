@@ -15,7 +15,7 @@ snapshot = (directory / "latest.json").read_bytes()
 manifest = json.loads(snapshot)
 filename = manifest["filename"]
 if manifest.get("verified") is not True or not re.fullmatch(
-    r"classroom-\d{4}-\d{2}-\d{2}T[\d-]+Z-[a-f0-9-]{36}\.sqlite", filename
+    r"classroom-first-\d{4}-\d{2}-\d{2}T[\d-]+Z-[a-f0-9-]{36}\.sqlite", filename
 ):
     raise SystemExit("Backup manifest invalid")
 digest = manifest["sha256"]
@@ -28,10 +28,10 @@ elif operation == "download " + digest:
     import io
     with (directory / filename).open("rb") as database:
         with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
-            for name, contents in [("latest.json", snapshot), ("mfa.key", (
-                (directory / "mfa.key").read_bytes() if (directory / "mfa.key").is_file() else b""
+            for name, contents in [("latest.json", snapshot), ("email-verification.key", (
+                (directory / "email-verification.key").read_bytes() if (directory / "email-verification.key").is_file() else b""
             ))]:
-                if name == "mfa.key" and not contents:
+                if name == "email-verification.key" and not contents:
                     continue
                 entry = tarfile.TarInfo(name)
                 entry.size = len(contents)

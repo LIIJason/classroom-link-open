@@ -9,6 +9,7 @@ import { createHostSampler, startLoadGuard } from './load-guard.js';
 import { createClassroomCalls } from './calls.js';
 
 const DIRECT_PROBE_REPORT_TTL_MS = 30 * 60_000;
+const RELAY_NEGOTIATION_MS = 25_000;
 const viewerProbeFailures = new Set([
   'signaling-incomplete', 'candidates-missing', 'connectivity-failed', 'route-unconfirmed',
   'video-not-ready', 'switch-unconfirmed', 'probe-error',
@@ -31,13 +32,28 @@ export function createRealtimeHub(server, database, options = {}) {
     return { camera: share_camera === null ? null : share_camera === 1, microphone: share_microphone === null ? null : share_microphone === 1 };
   }
   const platformLimit = database.prepare('SELECT max_watches FROM platform_watch_limit WHERE id=1');
+  const platformRelayLimit = database.prepare('SELECT max_watches FROM platform_relay_watch_limit WHERE id=1');
   function currentWatchLimit() {
     const saved = platformLimit.get();
     return saved ? saved.max_watches : options.maxWatches ?? 100;
   }
+  function currentRelayWatchLimit() {
+    return platformRelayLimit.get()?.max_watches ?? null;
+  }
+  function relaySlotAvailable(excludedViewer) {
+    const limit = currentRelayWatchLimit();
+    if (limit === null) return true;
+    const now = Date.now();
+    let reserved = 0;
+    for (const watch of watches.values()) {
+      if (watch.viewer === excludedViewer) continue;
+      if (watch.mediaRoute === 'relay' || watch.relayReservedUntil > now) reserved++;
+    }
+    return reserved < limit;
+  }
   function auditWatch(watch, id, action, extra = {}) {
-    recordAudit(database, watch.actor, watch.school, action, {
-      watchId: id, classroom: watch.classroomName, ...watch.sources, ...extra,
+    recordAudit(database, watch.actor,action, {
+      watchId: id, classroomId: watch.classroomId, classroom: watch.classroomName, ...watch.sources, ...extra,
     });
   }
   const guard = options.loadGuard ? startLoadGuard({
@@ -143,14 +159,9 @@ export function createRealtimeHub(server, database, options = {}) {
     const message = JSON.parse(raw.toString());
     if (!message || typeof message !== 'object') throw new HttpError(400, '无效消息');
     if (device) {
-      if (devices.get(device.id) !== connection || authenticatedDevice(database, request).status !== 'approved') throw new HttpError(401, '设备绑定已失效');
-      if (authenticatedDevice(database,request).schoolState !== 'active') throw new HttpError(503,'学校已停用');
+      if (devices.get(device.id) !== connection) throw new HttpError(401, '设备绑定已失效');
+      authenticatedDevice(database, request);
       if (message.type === 'ack') return acknowledge(device, connection, message);
-      if (message.type === 'image-notifications-ready') {
-        connection.imageNotifications = true;
-        connection.imageDuration = message.imageDuration === true;
-        return;
-      }
     }
     if (typeof message.type === 'string' && message.type.startsWith('call-')) {
       try { calls.handle(connection, request, device, message); }
@@ -159,7 +170,7 @@ export function createRealtimeHub(server, database, options = {}) {
     }
     if (!device) {
       const user = sessionUser(database, request);
-      requireRole({ user }, 'school_admin', 'teacher');
+      requireRole({ user }, 'teacher');
       if (message.type === 'watch') {
         if (typeof message.classroomId !== 'string') throw new HttpError(400, '请选择班级');
         const classroom = authorizedClassroom(database, user, message.classroomId);
@@ -169,9 +180,9 @@ export function createRealtimeHub(server, database, options = {}) {
         const replacing = [...watches.values()].some(watch => watch.viewer === connection);
         const limit = currentWatchLimit();
         if (!replacing && limit !== null && watches.size >= limit) throw new HttpError(429, '当前观看人数已达保护上限，请稍后再试');
-        const schoolLimit = database.prepare('SELECT max_watches FROM schools WHERE id=?').get(user.schoolId).max_watches;
-        const schoolWatches = [...watches.values()].filter(watch=>watch.schoolId===user.schoolId && watch.viewer!==connection).length;
-        if (schoolLimit !== -1 && schoolWatches >= schoolLimit) throw new HttpError(429,'本校同时观看数量已达限额，请稍后再试');
+        const classroomLimit = classroom.maxWatches;
+        const classroomWatches = [...watches.values()].filter(watch=>watch.classroomId===classroom.id && watch.viewer!==connection).length;
+        if (classroomLimit !== -1 && classroomWatches >= classroomLimit) throw new HttpError(429,'本班同时观看数量已达限额，请稍后再试');
         const media = message.media ?? { source: 'screen', systemAudio: true, microphone: false };
         if (!media || !['screen', 'camera'].includes(media.source) || typeof media.systemAudio !== 'boolean' || typeof media.microphone !== 'boolean' ||
             (media.cameraId !== undefined && !validMediaId(media.cameraId)) || (media.microphoneId !== undefined && !validMediaId(media.microphoneId))) throw new HttpError(400, '无效媒体来源');
@@ -179,8 +190,8 @@ export function createRealtimeHub(server, database, options = {}) {
           ...(media.source === 'camera' && media.cameraId && { cameraId: media.cameraId }),
           ...(media.microphone && media.microphoneId && { microphoneId: media.microphoneId }) };
         const sharing = mediaSharing(classroom.id);
-        if (selection.source === 'camera' && sharing.camera === false) throw new HttpError(409, '学校管理员已关闭该班级的摄像头共享');
-        if (selection.microphone && sharing.microphone === false) throw new HttpError(409, '学校管理员已关闭该班级的麦克风共享');
+        if (selection.source === 'camera' && sharing.camera === false) throw new HttpError(409, '班主任已关闭该班级的摄像头共享');
+        if (selection.microphone && sharing.microphone === false) throw new HttpError(409, '班主任已关闭该班级的麦克风共享');
         if (media.quality !== undefined) {
           if (!qualityModes.includes(media.quality)) throw new HttpError(400, '无效画质');
           selection.quality = media.quality;
@@ -188,19 +199,23 @@ export function createRealtimeHub(server, database, options = {}) {
         const watchId = randomUUID();
         const requestedQuality = selection.quality ?? 'auto';
         if (guard && guard.status().level !== 'normal') selection.quality = 'smooth';
+        const directOnly = message.directOnly === true;
+        const relayLimited = !directOnly && !relaySlotAvailable(connection);
+        const servers = directOnly || relayLimited ? directIceServers() : iceServers(user.id);
         const watch = {
-          viewer: connection, userId: user.id, schoolId: user.schoolId, classroomId: classroom.id,
+          viewer: connection, userId: user.id, classroomId: classroom.id,
           deviceId: binding.id, requestedQuality, route: 'connecting', routeAt: Date.now(),
           actor: { id: user.id, username: user.username },
-          school: { id: user.schoolId, name: user.schoolName },
           classroomName: classroom.name,
           sources: { source: selection.source, systemAudio: selection.systemAudio, microphone: selection.microphone },
-          connected: false, videoPaused: message.videoPaused === true, directOnly: message.directOnly === true,
+          connected: false, videoPaused: message.videoPaused === true, directOnly, relayLimited,
+          relayReservedUntil: !directOnly && !relayLimited && options.turnUrls?.length && options.turnSecret
+            ? Date.now()+RELAY_NEGOTIATION_MS : 0,
         };
         auditWatch(watch, watchId, 'watch-requested');
         for (const [id, existing] of watches) if (existing.viewer === connection) endWatch(id);
         watches.set(watchId, watch);
-        const start = { type: 'watch-start', watchId, iceServers: watch.directOnly ? directIceServers() : iceServers(user.id),
+        const start = { type: 'watch-start', watchId, iceServers: servers,
           media: selection, directExtra: !watch.directOnly };
         send(connection, {...start, backgroundVideoPause:true});
         send(devices.get(binding.id), {...start, videoPaused:watch.videoPaused});
@@ -220,6 +235,12 @@ export function createRealtimeHub(server, database, options = {}) {
     }
     if (!device && message.type === 'watch-route') {
       if (!['direct','relay','unknown','connecting'].includes(message.route)) throw new HttpError(400,'线路无效');
+      if (message.route === 'relay') {
+        if (watch.directOnly) return endWatch(message.watchId,'当前观看仅允许直连');
+        if (watch.relayLimited || (watch.mediaRoute !== 'relay' && watch.relayReservedUntil <= Date.now() && !relaySlotAvailable(connection))) {
+          return endWatch(message.watchId,'当前中继观看已达上限，请稍后重试');
+        }
+      }
       if (!watch.connected && message.route !== 'connecting') {
         auditWatch(watch, message.watchId, 'watch-connected');
         watch.connected = true;
@@ -228,6 +249,7 @@ export function createRealtimeHub(server, database, options = {}) {
       watch.routeAt = Date.now();
       if (watch.route === 'direct' || watch.route === 'relay') {
         watch.mediaRoute = watch.route;
+        watch.relayReservedUntil = 0;
         setWatchVisibility(watch, message.watchId, watch.videoPaused);
       }
       if (watch.route !== 'direct') stopExtra(watch, message.watchId);
@@ -357,14 +379,14 @@ export function createRealtimeHub(server, database, options = {}) {
     }
     if (message.description) {
       if (message.description.type !== (device ? 'offer' : 'answer') || typeof message.description.sdp !== 'string' || message.description.sdp.length > 96 * 1024) throw new HttpError(400, '无效媒体描述');
-      if ((watch.directOnly || relay.extraId) && relayCandidate.test(message.description.sdp)) return;
+      if ((watch.directOnly || watch.relayLimited || relay.extraId) && relayCandidate.test(message.description.sdp)) return;
       relay.description = { type: message.description.type, sdp: message.description.sdp };
       if (device && message.streamRoles) {
         if (typeof message.streamRoles !== 'object' || Array.isArray(message.streamRoles) || Object.entries(message.streamRoles).some(([role, id]) => !['video', 'system', 'microphone'].includes(role) || typeof id !== 'string' || id.length > 128)) throw new HttpError(400, '无效媒体音轨');
         relay.streamRoles = message.streamRoles;
       }
     } else if (message.candidate && typeof message.candidate.candidate === 'string' && message.candidate.candidate.length < 8192) {
-      if ((watch.directOnly || relay.extraId) && relayCandidate.test(message.candidate.candidate)) return;
+      if ((watch.directOnly || watch.relayLimited || relay.extraId) && relayCandidate.test(message.candidate.candidate)) return;
       relay.candidate = message.candidate;
     } else throw new HttpError(400, '无效连接参数');
     send(device ? watch.viewer : devices.get(watch.deviceId), relay);
@@ -376,16 +398,11 @@ export function createRealtimeHub(server, database, options = {}) {
       let user;
       if (request.headers.authorization) {
         device = authenticatedDevice(database, request);
-        if (device.status !== 'approved') throw new HttpError(403, '设备尚未批准');
-        if (device.schoolState !== 'active') throw new HttpError(503,'学校已停用');
-        const limit = database.prepare('SELECT max_devices FROM schools WHERE id=?').get(device.schoolId).max_devices;
-        const online = database.prepare("SELECT d.id FROM devices d JOIN classrooms c ON c.id=d.classroom_id WHERE c.school_id=? AND d.status='approved'").all(device.schoolId).filter(row=>devices.has(row.id) && row.id!==device.id).length;
-        if (online >= limit) throw new HttpError(503,'本校在线设备已达限额');
       } else {
         const origin = options.publicOrigin ?? `http://${request.headers.host}`;
         if (request.headers.origin !== origin) throw new HttpError(403, '无效连接来源');
         user = sessionUser(database, request);
-        requireRole({ user }, 'school_admin', 'teacher');
+        requireRole({ user }, 'teacher');
       }
       sockets.handleUpgrade(request, socket, head, (connection) => {
         if (device) {
@@ -417,7 +434,7 @@ export function createRealtimeHub(server, database, options = {}) {
             if ([401, 403].includes(error.status)) connection.close(4003, '访问权限已失效');
           }
         });
-        send(connection, { type: 'ready', classroomCalls:true, ...(device ? { device, imageNotifications:true, mediaSharing:mediaSharing(device.classroomId) } : {}) });
+        send(connection, { type: 'ready', ...(device ? { device, mediaSharing:mediaSharing(device.classroomId) } : {}) });
       });
     } catch (error) {
       socket.write(`HTTP/1.1 ${error.status === 503 ? '503 Service Unavailable' : error.status === 403 ? '403 Forbidden' : '401 Unauthorized'}\r\nConnection: close\r\n\r\n`);
@@ -442,7 +459,6 @@ export function createRealtimeHub(server, database, options = {}) {
   }, 10_000);
   heartbeat.unref();
   return {
-    schoolWatchCount(id) { return [...watches.values()].filter(watch=>watch.schoolId===id).length; },
     recentDirectProbe(id) {
       const report = directProbeReports.get(id);
       return report && Date.now() - report.at < DIRECT_PROBE_REPORT_TTL_MS ? report : null;
@@ -455,28 +471,12 @@ export function createRealtimeHub(server, database, options = {}) {
       }
       return routes;
     },
-    invalidateSchool(id) {
-      for (const classroom of database.prepare('SELECT id FROM classrooms WHERE school_id=?').all(id)) {
-        calls.invalidate(call => call.classroomId === classroom.id, '学校已停用或注销');
-        for (const [watchId,watch] of watches) if(watch.classroomId===classroom.id) endWatch(watchId,'学校已停用或注销');
-        for (const device of database.prepare('SELECT id FROM devices WHERE classroom_id=?').all(classroom.id)) devices.get(device.id)?.close(4001,'学校已停用');
-      }
-      // Purged users/classrooms no longer exist; session validation still closes their viewer sockets.
-      for(const [connection,viewer] of viewers) if(!sessionUser(database,viewer.request)) connection.close(4003,'学校或账号状态已变更');
+    protectionStatus() {
+      const relayWatches = [...watches.values()].filter(watch=>watch.mediaRoute==='relay').length;
+      return { ...(guard?.status() ?? { level: 'disabled', telemetryHealthy: false }),
+        watches: watches.size, relayWatches, maxWatches: currentWatchLimit(), maxRelayWatches: currentRelayWatchLimit() };
     },
-    enforceSchoolLimits(id) {
-      const school=database.prepare('SELECT max_devices,max_watches FROM schools WHERE id=?').get(id);
-      const schoolWatches=[...watches].filter(([,watch])=>watch.schoolId===id);
-      if (school.max_watches !== -1) for(const [watchId] of schoolWatches.slice(school.max_watches)) endWatch(watchId,'本校观看限额已调整');
-      const ids=new Set(database.prepare('SELECT d.id FROM devices d JOIN classrooms c ON c.id=d.classroom_id WHERE c.school_id=?').all(id).map(row=>row.id));
-      for(const [deviceId,socket] of [...devices].filter(([deviceId])=>ids.has(deviceId)).slice(school.max_devices)) {
-        closeDeviceWatches(deviceId); socket.close(4001,'本校在线设备限额已调整');
-      }
-    },
-    protectionStatus() { return { ...(guard?.status() ?? { level: 'disabled', telemetryHealthy: false }), watches: watches.size, maxWatches: currentWatchLimit() }; },
     isOnline(id) { return devices.get(id)?.readyState === WebSocket.OPEN; },
-    canDisplayImage(id) { return devices.get(id)?.imageNotifications === true; },
-    canTimeImage(id) { return devices.get(id)?.imageDuration === true; },
     assertDeliveryCapacity(id, bytes) {
       const connection = devices.get(id);
       if (connection?.readyState !== WebSocket.OPEN) throw new HttpError(409, '学生端离线，发送失败，请在线后重新发送');
@@ -499,20 +499,27 @@ export function createRealtimeHub(server, database, options = {}) {
       const binding = database.prepare("SELECT id FROM devices WHERE classroom_id = ? AND status = 'approved'").get(classroomId);
       if (binding) send(devices.get(binding.id), { type: 'media-sharing', mediaSharing:mediaSharing(classroomId) });
       calls.invalidate(call => call.classroomId === classroomId &&
-        (revoked.calls || revoked.microphone || (revoked.camera && call.mode === 'video')), '学校已撤销本次通话所需授权');
+        (revoked.calls || revoked.microphone || (revoked.camera && call.mode === 'video')), '班主任已撤销本次通话所需授权');
       for (const [id, watch] of watches) {
         if (watch.classroomId !== classroomId) continue;
         if ((revoked.camera && watch.sources.source === 'camera') || (revoked.microphone && watch.sources.microphone)) {
-          endWatch(id, '学校管理员已变更该班级的媒体共享，请重新选择观看来源');
+          endWatch(id, '班主任已变更该班级的媒体共享，请重新选择观看来源');
         } else if (revoked.camera) {
           watch.extraAvailable = false;
           stopExtra(watch, id);
         }
       }
     },
-    invalidateClassroom(classroomId) {
-      calls.invalidate(call => call.classroomId === classroomId, '班级已停用或删除');
-      for (const [id, watch] of watches) if (watch.classroomId === classroomId) endWatch(id, '班级已停用或删除');
+    invalidateClassroom(classroomId,reason='班级已删除') {
+      calls.invalidate(call => call.classroomId === classroomId, reason);
+      for (const [id, watch] of watches) if (watch.classroomId === classroomId) endWatch(id, reason);
+    },
+    invalidateClassroomMembers(classroomId, userIds) {
+      const removed = new Set(userIds);
+      calls.invalidate(call => call.classroomId === classroomId && removed.has(call.teacherId), '本班授权已撤销');
+      for (const [id, watch] of watches) {
+        if (watch.classroomId === classroomId && removed.has(watch.userId)) endWatch(id, '本班授权已撤销');
+      }
     },
     invalidateUser(id) {
       calls.invalidate(call => call.teacherId === id, '老师的班级授权已更新');

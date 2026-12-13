@@ -1,9 +1,9 @@
 import { Router } from 'express';
-import { randomInt, timingSafeEqual } from 'node:crypto';
-import { assertEmailAvailable, findLoginAccount, hashPassword, hashToken, HttpError, loginIdentifier, newToken, normalizeEmail, passwordValue, requireRole, revokeAccountSessions, text } from './auth.js';
+import { timingSafeEqual } from 'node:crypto';
+import { assertEmailAvailable, findLoginAccount, hashPassword, hashToken, HttpError, loginIdentifier, newToken, normalizeEmail, passwordValue, redactAccountEmails, requireRole, revokeAccountSessions, text } from './auth.js';
 import { transaction } from './database.js';
 import { recordAudit } from './platform.js';
-import { failureGuard } from './security.js';
+import { failureGuard, isEmailCode, newEmailCode } from './security.js';
 
 const emailMinutes = 10;
 const resetMinutes = 30;
@@ -18,9 +18,9 @@ export function createAccountEmail(db, { send, publicOrigin } = {}) {
       .catch(() => console.error('Account security notification delivery failed'));
   }
   function notify(id, subject, body) { notifyAddress(address(id)?.email, subject, body); }
-  const eligible=db.prepare(`SELECT u.id,u.username,u.school_id AS schoolId,u.password_hash,e.email,s.name AS schoolName
-    FROM users u JOIN administrator_emails e ON e.user_id=u.id LEFT JOIN schools s ON s.id=u.school_id
-    WHERE u.id=? AND u.active=1 AND (u.role='platform_admin' OR (s.status='approved' AND s.lifecycle='active'))`);
+  const eligible=db.prepare(`SELECT u.id,u.username,u.password_hash,e.email
+    FROM users u JOIN administrator_emails e ON e.user_id=u.id
+    WHERE u.id=? AND u.active=1 AND u.role IN ('platform_admin','teacher')`);
   async function requestReset(id) {
     if(!enabled)throw new HttpError(503,'邮箱服务暂未配置');
     const account=eligible.get(id);
@@ -34,7 +34,7 @@ export function createAccountEmail(db, { send, publicOrigin } = {}) {
     const url=new URL('/#email-reset/'+token,publicOrigin).href;
     try {
       await send(account.email,'教室连接 · 重置密码',`请在 ${resetMinutes} 分钟内打开一次性链接：\n${url}\n若非本人操作，请忽略此邮件。`);
-      recordAudit(db,account,account.schoolId?{id:account.schoolId,name:account.schoolName}:null,'email-password-reset-requested',{});
+      recordAudit(db,account,'email-password-reset-requested',{});
       return true;
     }catch{
       db.prepare('DELETE FROM email_password_resets WHERE user_id=? AND token_hash=?').run(account.id,hash);
@@ -46,8 +46,8 @@ export function createAccountEmail(db, { send, publicOrigin } = {}) {
 
 export function accountEmailRoutes(db, mail, security, hub) {
   const router = Router();
-  const user = request => requireRole(request,'platform_admin','school_admin','teacher');
-  const audit = (actor, action) => recordAudit(db,actor,actor.schoolId ? {id:actor.schoolId,name:actor.schoolName} : null,action,{});
+  const user = request => requireRole(request,'platform_admin','teacher');
+  const audit = (actor, action) => recordAudit(db,actor,action,{});
   function requireMail() {
     if (!mail.enabled) throw new HttpError(503,'管理员邮箱服务暂未配置');
   }
@@ -62,7 +62,7 @@ export function accountEmailRoutes(db, mail, security, hub) {
     failureGuard(db,['email-send:'+actor.id]);
     const account=await security.reauthenticate(request);
     assertEmailAvailable(db,email,actor.id);
-    const code=String(randomInt(0,100000000)).padStart(8,'0');
+    const code=newEmailCode();
     const hash=security.sealEmailCode(actor.id,code);
     db.prepare(`INSERT INTO email_challenges VALUES (?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
       email=excluded.email,code_hash=excluded.code_hash,password_hash=excluded.password_hash,session_hash=excluded.session_hash,expires_at=excluded.expires_at`)
@@ -82,7 +82,7 @@ export function accountEmailRoutes(db, mail, security, hub) {
     const pending=db.prepare(`SELECT c.* FROM email_challenges c JOIN users u ON u.id=c.user_id
       WHERE c.user_id=? AND c.session_hash=? AND c.password_hash=u.password_hash AND c.expires_at>?`).get(actor.id,request.sessionHash,Date.now());
     const code=request.body.code;
-    if(!pending || typeof code!=='string' || !/^\d{8}$/.test(code)
+    if(!pending || !isEmailCode(code)
       || !timingSafeEqual(Buffer.from(pending.code_hash,'hex'),Buffer.from(security.sealEmailCode(actor.id,code),'hex'))) {
       throw new HttpError(403,'邮箱验证码无效或已过期');
     }
@@ -91,13 +91,17 @@ export function accountEmailRoutes(db, mail, security, hub) {
       assertEmailAvailable(db,pending.email,actor.id);
       db.prepare('INSERT INTO administrator_emails VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET email=excluded.email,verified_at=excluded.verified_at')
         .run(actor.id,pending.email,Date.now());
+      if (previous) {
+        db.prepare('UPDATE users SET name=? WHERE id=? AND name=? AND id IN (SELECT user_id FROM email_registered_users)')
+          .run(redactAccountEmails(pending.email),actor.id,redactAccountEmails(previous));
+      }
       db.prepare('DELETE FROM email_challenges WHERE user_id=?').run(actor.id);
       db.prepare('DELETE FROM email_password_resets WHERE user_id=?').run(actor.id);
       audit(actor,previous?'account-email-changed':'account-email-bound');
     });
     guard.success();
-    if(previous && previous.toLowerCase()!==pending.email.toLowerCase())mail.notifyAddress(previous,'账号邮箱已更换','你的账号换绑了邮箱。若非本人操作，请立即联系学校或平台管理员。');
-    mail.notify(actor.id,'账号邮箱已验证','该邮箱已用于你的教室连接账号。若非本人操作，请联系学校或平台管理员。');
+    if(previous && previous.toLowerCase()!==pending.email.toLowerCase())mail.notifyAddress(previous,'账号邮箱已更换','你的账号换绑了邮箱。若非本人操作，请立即联系平台管理员。');
+    mail.notify(actor.id,'账号邮箱已验证','该邮箱已用于你的教室连接账号。若非本人操作，请联系平台管理员。');
     response.json({email:pending.email});
   });
   router.post('/password-reset/request',(request,response)=>{
@@ -115,11 +119,11 @@ export function accountEmailRoutes(db, mail, security, hub) {
     });
     response.json({message:resetResponse});
   });
-  const resetTarget=db.prepare(`SELECT l.*,u.username,u.role,u.school_id AS schoolId,s.name AS schoolName
+  const resetTarget=db.prepare(`SELECT l.*,u.username,u.role
     FROM email_password_resets l JOIN users u ON u.id=l.user_id
-    JOIN administrator_emails e ON e.user_id=l.user_id LEFT JOIN schools s ON s.id=u.school_id
+    JOIN administrator_emails e ON e.user_id=l.user_id
     WHERE l.token_hash=? AND l.expires_at>? AND l.password_hash=u.password_hash AND l.email=e.email AND u.active=1
-    AND (u.role='platform_admin' OR (s.status='approved' AND s.lifecycle='active'))`);
+    AND u.role IN ('platform_admin','teacher')`);
   router.post('/password-reset/complete',async(request,response)=>{
     const token=text(request.body.token,'重置标识',43,43);
     if(!/^[A-Za-z0-9_-]{43}$/.test(token))throw new HttpError(410,'重置链接无效或已过期');
@@ -138,7 +142,7 @@ export function accountEmailRoutes(db, mail, security, hub) {
       return account;
     });
     hub.invalidateUser(target.user_id);
-    mail.notify(target.user_id,'密码已重置','你的密码已通过邮箱重置，旧会话已失效。若非本人操作，请立即联系学校或平台管理员。');
+    mail.notify(target.user_id,'密码已重置','你的密码已通过邮箱重置，旧会话已失效。若非本人操作，请立即联系平台管理员。');
     response.json({ok:true});
   });
   return router;

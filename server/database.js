@@ -2,34 +2,62 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+const userDefinition = `(
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('platform_admin','teacher')),
+  active INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+)`;
+
+const classroomDefinition = `(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','deleted')),
+  deleted_at INTEGER,
+  deleted_name TEXT,
+  share_camera INTEGER CHECK(share_camera IN (0,1)),
+  share_microphone INTEGER CHECK(share_microphone IN (0,1)),
+  allow_calls INTEGER NOT NULL DEFAULT 1 CHECK(allow_calls IN (0,1)),
+  owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  max_watches INTEGER NOT NULL DEFAULT 10 CHECK(max_watches=-1 OR max_watches>0)
+)`;
+
+export const DATABASE_PATH = '.data/first/classroom.sqlite';
+const APPLICATION_ID = 1129073873;
+const SCHEMA_VERSION = 1;
+
+export function assertFirstEditionDatabase(database) {
+  if (database.prepare('PRAGMA application_id').get().application_id!==APPLICATION_ID ||
+      database.prepare('PRAGMA user_version').get().user_version!==SCHEMA_VERSION) {
+    throw new Error('此数据库不属于教室连接首版。请让 DATABASE_PATH 指向新的数据库文件。');
+  }
+}
+
 export function openDatabase(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const database = new DatabaseSync(path);
+  try {
+    database.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000');
+    transaction(database,()=>{
+      const hasObjects=database.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get();
+      if (hasObjects) assertFirstEditionDatabase(database);
+      else initializeDatabase(database);
+    });
+    database.exec('PRAGMA journal_mode=WAL');
+    return database;
+  } catch(error) {
+    database.close();
+    throw error;
+  }
+}
+
+function initializeDatabase(database) {
   database.exec(`
-    PRAGMA foreign_keys = ON;
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
-    CREATE TABLE IF NOT EXISTS schools (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      region TEXT NOT NULL,
-      contact TEXT NOT NULL,
-      phone TEXT NOT NULL,
-      status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')),
-      invite_token TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL,
-      UNIQUE(name, region)
-    );
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      username TEXT NOT NULL UNIQUE,
-      name TEXT NOT NULL,
-      password_hash TEXT NOT NULL,
-      role TEXT NOT NULL CHECK(role IN ('platform_admin','school_admin','teacher')),
-      school_id TEXT REFERENCES schools(id),
-      active INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL
-    );
+    CREATE TABLE IF NOT EXISTS users ${userDefinition};
     CREATE UNIQUE INDEX IF NOT EXISTS one_platform_administrator ON users(role) WHERE role='platform_admin';
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -37,13 +65,7 @@ export function openDatabase(path) {
       expires_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS session_expiry ON sessions(expires_at);
-    CREATE TABLE IF NOT EXISTS classrooms (
-      id TEXT PRIMARY KEY,
-      school_id TEXT NOT NULL REFERENCES schools(id),
-      name TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      UNIQUE(school_id, name)
-    );
+    CREATE TABLE IF NOT EXISTS classrooms ${classroomDefinition};
     CREATE TABLE IF NOT EXISTS grants (
       user_id TEXT NOT NULL REFERENCES users(id),
       classroom_id TEXT NOT NULL REFERENCES classrooms(id),
@@ -54,7 +76,7 @@ export function openDatabase(path) {
       classroom_id TEXT NOT NULL REFERENCES classrooms(id),
       name TEXT NOT NULL,
       token_hash TEXT NOT NULL UNIQUE,
-      status TEXT NOT NULL CHECK(status IN ('pending','approved','replaced','rejected')),
+      status TEXT NOT NULL CHECK(status IN ('approved','replaced')),
       created_at INTEGER NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_device_per_class ON devices(classroom_id) WHERE status = 'approved';
@@ -73,35 +95,64 @@ export function openDatabase(path) {
       UNIQUE(user_id, client_key)
     );
   `);
-  const classroomColumns = new Set(database.prepare('PRAGMA table_info(classrooms)').all().map((column) => column.name));
-  if (!classroomColumns.has('status')) database.exec("ALTER TABLE classrooms ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','deleted'))");
-  if (!classroomColumns.has('deleted_at')) database.exec('ALTER TABLE classrooms ADD COLUMN deleted_at INTEGER');
-  if (!classroomColumns.has('deleted_name')) database.exec('ALTER TABLE classrooms ADD COLUMN deleted_name TEXT');
-  if (!classroomColumns.has('share_camera')) database.exec('ALTER TABLE classrooms ADD COLUMN share_camera INTEGER CHECK(share_camera IN (0,1))');
-  if (!classroomColumns.has('share_microphone')) database.exec('ALTER TABLE classrooms ADD COLUMN share_microphone INTEGER CHECK(share_microphone IN (0,1))');
-  if (!classroomColumns.has('allow_calls')) database.exec('ALTER TABLE classrooms ADD COLUMN allow_calls INTEGER NOT NULL DEFAULT 0 CHECK(allow_calls IN (0,1))');
-  const schoolColumns = new Set(database.prepare('PRAGMA table_info(schools)').all().map(column => column.name));
-  for (const [name, definition] of Object.entries({ lifecycle: "TEXT NOT NULL DEFAULT 'active' CHECK(lifecycle IN ('active','paused','closed'))", closed_at: 'INTEGER', max_classes: 'INTEGER NOT NULL DEFAULT 100', max_devices: 'INTEGER NOT NULL DEFAULT 100', max_watches: 'INTEGER NOT NULL DEFAULT 10' })) {
-    if (!schoolColumns.has(name)) database.exec(`ALTER TABLE schools ADD COLUMN ${name} ${definition}`);
-  }
   database.exec(`
-    CREATE TABLE IF NOT EXISTS audit_log (id TEXT PRIMARY KEY, actor_id TEXT, actor_name TEXT NOT NULL, school_id TEXT, school_name TEXT, action TEXT NOT NULL, detail TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS audit_log (id TEXT PRIMARY KEY, actor_id TEXT, actor_name TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, created_at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS audit_created ON audit_log(created_at);
-    CREATE INDEX IF NOT EXISTS audit_school_action_time ON audit_log(school_id,action,created_at);
+    CREATE INDEX IF NOT EXISTS classroom_owner ON classrooms(owner_id);
+    CREATE TABLE IF NOT EXISTS classroom_join_requests (
+      classroom_id TEXT NOT NULL REFERENCES classrooms(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')),
+      requested_at INTEGER NOT NULL,
+      PRIMARY KEY(classroom_id,user_id)
+    );
+    CREATE INDEX IF NOT EXISTS classroom_join_request_user ON classroom_join_requests(user_id);
+    CREATE TABLE IF NOT EXISTS classroom_transfers (
+      id TEXT PRIMARY KEY,
+      classroom_id TEXT NOT NULL UNIQUE REFERENCES classrooms(id) ON DELETE CASCADE,
+      from_user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      to_user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      keep_members INTEGER NOT NULL CHECK(keep_members IN (0,1)),
+      keep_former INTEGER NOT NULL CHECK(keep_former IN (0,1)),
+      requested_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS classroom_transfer_recipient ON classroom_transfers(to_user);
+    CREATE TABLE IF NOT EXISTS classroom_takeovers (
+      classroom_id TEXT PRIMARY KEY REFERENCES classrooms(id) ON DELETE CASCADE,
+      former_owner_id TEXT NOT NULL REFERENCES users(id),
+      requested_at INTEGER NOT NULL,
+      reclaimed INTEGER NOT NULL DEFAULT 0 CHECK(reclaimed IN (0,1)),
+      transfer_id TEXT UNIQUE REFERENCES classroom_transfers(id) ON DELETE SET NULL
+    );
+    CREATE TABLE IF NOT EXISTS classroom_invitations (
+      classroom_id TEXT PRIMARY KEY REFERENCES classrooms(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL UNIQUE,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS device_pairings (
+      proof_hash TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, device_name TEXT NOT NULL,
+      expires_at INTEGER NOT NULL, teacher_id TEXT REFERENCES users(id) ON DELETE SET NULL, classroom_name TEXT,
+      classroom_id TEXT REFERENCES classrooms(id) ON DELETE SET NULL,
+      target_classroom_id TEXT REFERENCES classrooms(id) ON DELETE CASCADE, replaces_device_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS device_pairings_expiry ON device_pairings(expires_at);
     CREATE TABLE IF NOT EXISTS platform_watch_limit (
       id INTEGER PRIMARY KEY CHECK(id=1),
       max_watches INTEGER CHECK(max_watches IS NULL OR max_watches>0)
     );
-    CREATE TABLE IF NOT EXISTS account_links (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), school_id TEXT NOT NULL REFERENCES schools(id), purpose TEXT NOT NULL CHECK(purpose IN ('reset','handover')), expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS platform_relay_watch_limit (
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      max_watches INTEGER CHECK(max_watches IS NULL OR max_watches>=0)
+    );
     CREATE TABLE IF NOT EXISTS announcements (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS user_mfa (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, encrypted_secret TEXT NOT NULL, last_counter INTEGER NOT NULL DEFAULT -1);
-    CREATE TABLE IF NOT EXISTS pending_mfa (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, encrypted_secret TEXT NOT NULL, password_hash TEXT NOT NULL, session_hash TEXT NOT NULL, expires_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS mfa_recovery (user_id TEXT REFERENCES users(id) ON DELETE CASCADE, code_hash TEXT NOT NULL, PRIMARY KEY(user_id,code_hash));
-    CREATE TABLE IF NOT EXISTS verified_sessions (session_hash TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS login_failures (key TEXT PRIMARY KEY, failures INTEGER NOT NULL, updated_at INTEGER NOT NULL, locked_until INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS device_reports (device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE, received_at INTEGER NOT NULL, report_json TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS school_update_settings (school_id TEXT PRIMARY KEY REFERENCES schools(id) ON DELETE CASCADE, automatic INTEGER NOT NULL DEFAULT 0, start_hour INTEGER NOT NULL DEFAULT 20, end_hour INTEGER NOT NULL DEFAULT 6);
     CREATE TABLE IF NOT EXISTS release_rollouts (version TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, percentage INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS release_rollout_windows (
+      version TEXT PRIMARY KEY REFERENCES release_rollouts(version) ON DELETE CASCADE,
+      start_hour INTEGER NOT NULL CHECK(start_hour BETWEEN 0 AND 23),
+      end_hour INTEGER NOT NULL CHECK(end_hour BETWEEN 0 AND 23 AND end_hour<>start_hour)
+    );
     CREATE TABLE IF NOT EXISTS release_rollout_targets (version TEXT PRIMARY KEY REFERENCES release_rollouts(version) ON DELETE CASCADE, device_ids TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS release_device_offers (version TEXT NOT NULL REFERENCES release_rollouts(version) ON DELETE CASCADE, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, offered_at INTEGER NOT NULL, PRIMARY KEY(version,device_id));
     CREATE INDEX IF NOT EXISTS release_offers_device ON release_device_offers(device_id);
@@ -112,26 +163,19 @@ export function openDatabase(path) {
       prior_microphone INTEGER, prior_camera INTEGER, confirmed_at INTEGER, PRIMARY KEY(version,device_id),
       FOREIGN KEY(version,device_id) REFERENCES release_device_offers(version,device_id) ON DELETE CASCADE
     );
-    CREATE TABLE IF NOT EXISTS mfa_recoveries (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, password_hash TEXT NOT NULL, encrypted_secret TEXT, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS device_admin_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, password_hash TEXT NOT NULL, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS administrator_emails (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, email TEXT NOT NULL, verified_at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS account_email_lookup ON administrator_emails(email COLLATE NOCASE);
     CREATE TABLE IF NOT EXISTS email_registered_users (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE);
-    CREATE TABLE IF NOT EXISTS registration_email_challenges (id TEXT PRIMARY KEY, email TEXT NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('school','teacher')), invite_token TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS registration_email_challenges (id TEXT PRIMARY KEY, email TEXT NOT NULL, code_hash TEXT NOT NULL, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS email_challenges (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, email TEXT NOT NULL, code_hash TEXT NOT NULL, password_hash TEXT NOT NULL, session_hash TEXT NOT NULL, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS email_password_resets (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, email TEXT NOT NULL, password_hash TEXT NOT NULL, expires_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS school_admin_invitations (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, school_id TEXT NOT NULL REFERENCES schools(id) ON DELETE CASCADE, invited_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS school_mfa_recovery_issuers (token_hash TEXT PRIMARY KEY REFERENCES mfa_recoveries(token_hash) ON DELETE CASCADE, issuer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE);
+    INSERT OR IGNORE INTO classroom_takeovers (classroom_id,former_owner_id,requested_at)
+      SELECT c.id,u.id,CAST(strftime('%s','now') AS INTEGER)*1000 FROM classrooms c
+      JOIN users u ON u.id=c.owner_id WHERE c.status='active' AND u.role='teacher' AND u.active=0;
+    PRAGMA application_id = ${APPLICATION_ID};
+    PRAGMA user_version = ${SCHEMA_VERSION};
   `);
-  database.exec('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)');
-  transaction(database,()=>{
-    if(!database.prepare("INSERT OR IGNORE INTO schema_migrations VALUES ('retire-dynamic-code')").run().changes)return;
-    database.exec(`DELETE FROM sessions WHERE user_id IN (
-      SELECT u.id FROM users u WHERE u.role IN ('platform_admin','school_admin')
-      AND (EXISTS(SELECT 1 FROM user_mfa WHERE user_id=u.id) OR EXISTS(SELECT 1 FROM administrator_emails WHERE user_id=u.id))
-    ) AND NOT EXISTS(SELECT 1 FROM verified_sessions WHERE session_hash=sessions.token_hash)`);
-  });
-  return database;
 }
 
 export function transaction(database, operation) {

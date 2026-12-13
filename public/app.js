@@ -1,11 +1,14 @@
 import {showClasses,showViewer,navIcon,formatTime,recoveryPeriod} from './layout.js';
 import { api } from './api.js';
+import { disposeRegistrationVerification, registrationVerificationToken, showRegistrationVerification } from './registration-verification.js';
 import { mountClassroom } from './classroom.js';
 import { mountPlatform, watchLimitField, bindWatchLimit } from './platform.js';
 import { mountSecurity } from './security.js';
 import { mountDeviceHealth } from './device-health.js';
 import { mountReleases } from './release-management.js';
-import { mountSchoolAdministrators, mountAdministratorInvitation } from './school-administrators.js';
+import { mountClassroomMemberships } from './classroom-memberships.js';
+import { mountTeacherAccounts } from './teacher-accounts.js';
+import { mountClassroomTakeovers } from './classroom-takeovers.js';
 
 const root = document.querySelector('#app');
 const feedback = document.querySelector('#feedback');
@@ -15,8 +18,7 @@ let renderSequence = 0;
 let disposePage = () => {};
 
 const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
-const statusLabel = { pending: '待审核', approved: '已通过', rejected: '已拒绝' };
-const roleLabel = { platform_admin: '平台管理员', school_admin: '学校管理员', teacher: '老师' };
+const roleLabel = { platform_admin: '平台管理员', teacher: '老师' };
 
 function notify(message, error = false) {
   clearTimeout(feedbackTimer);
@@ -30,20 +32,24 @@ function field(name, label, type = 'text', attributes = '') {
   return `<label>${label}<input name="${name}" type="${type}" required ${attributes}></label>`;
 }
 
-function accountFields(registration) {
-  const identity=registration.emailRequired
-    ?`${field('email','邮箱','email','maxlength="254" autocomplete="email"')}<button type="button" class="secondary small" data-action="registration-code" ${registration.emailAvailable?'':'disabled'}>发送注册验证码</button>
-      ${registration.emailAvailable?'':'<p>邮箱注册暂不可用，请联系平台管理员。</p>'}<input type="hidden" name="emailChallenge">
-      ${field('emailCode','邮件里的 8 位验证码','text','maxlength="8" inputmode="numeric" pattern="[0-9]{8}" autocomplete="one-time-code"')}`
+function accountFields(emailSignUp) {
+  const identity=emailSignUp
+    ?`${field('email','邮箱','email','maxlength="254" autocomplete="email"')}<button type="button" class="secondary small" data-action="registration-code">发送注册验证码</button>
+      <input type="hidden" name="emailChallenge">
+      ${field('emailCode','邮件里的 6 位验证码','text','maxlength="6" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"')}`
     :field('username','用户名','text','minlength="3" maxlength="64" pattern="[A-Za-z0-9_.\\-]+" autocomplete="username" placeholder="字母、数字或下划线"');
   return `${identity}
-    ${field('password', '密码', 'password', 'minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 个字符"')}`;
+    ${field('password', '密码', 'password', 'minlength="8" maxlength="128" autocomplete="new-password" placeholder="至少 8 个字符"')}
+    ${field('confirmPassword', '确认密码', 'password', 'minlength="8" maxlength="128" autocomplete="new-password"')}`;
 }
 
 function brand() { return '<a class="brand" href="#"><span class="brand-mark" aria-hidden="true"></span>教室连接</a>'; }
 
 function authenticationPage(content, below = '') {
-  root.innerHTML = `<main><div class="auth-layout${below ? ' auth-home' : ''}"><aside class="auth-story">${brand()}<div><h1>远程查看课堂，<br>把通知送到<em>班级</em>。</h1></div></aside><section class="auth-panel"><div class="auth-card">${content}</div></section></div>${below}</main>`;
+  root.innerHTML = `<main class="redesign-auth"><header class="public-bar">${brand()}<nav class="public-links" aria-label="平台资源">
+    <a href="/guide.html">使用指南</a><a href="/downloads.html">下载学生端</a></nav></header>
+    <div class="auth-layout"><aside class="auth-story"><div><h2>老师工作台</h2><p>查看教室画面、发送通知，或发起通话。</p></div></aside>
+    <section class="auth-panel"><div class="auth-card">${content}</div></section></div>${below}</main>`;
 }
 
 const homeSupport = `
@@ -55,29 +61,41 @@ const homeSupport = `
 function shell(title, description, content, actions='') {
   const platform = user.role === 'platform_admin';
   const page = location.hash.slice(1);
-  const navigation = platform ? [['', '学校申请'], ['schools', '学校管理'], ['releases', '版本发布'], ['diagnostics', '设备诊断'], ['protection', '服务器保护'], ['audit', '操作记录'], ['watch-audit', '观看审计'], ['announcements', '平台公告'], ['security', '账号安全']] : [['', user.role === 'teacher' ? '我的班级' : '班级管理'], ...(user.role === 'school_admin' ? [['teachers', '老师与权限'], ['watch-audit', '观看审计'], ['administrators','学校管理员'], ['devices', '学生端接入'], ['security', '账号安全'], ['diagnostics', '设备诊断']] : [['administrator-invitation','管理员邀请'],['security','账号安全']]), ['announcements', '平台公告']];
-  root.innerHTML = `<div class="shell"><aside class="sidebar">${brand()}<span class="scope">${escapeHTML(user.schoolName??"平台管理")}</span><button id="menu" aria-expanded="false">菜单 ☰</button>
-    <nav>${navigation.map(([route, label]) => `<a href="#${route}" ${page === route ? 'class="active" aria-current="page"' : ''}>${navIcon(route)}${label}</a>`).join('')}
-      ${platform ? '' : `<a href="#guide" ${page === 'guide' || page.startsWith('guide/') ? 'class="active" aria-current="page"' : ''}>${navIcon('audit')}使用指南</a>`}
+  const scope = platform ? '平台管理' : '老师工作台';
+  const navigation = platform
+    ? [['diagnostics','设备诊断'],['releases','版本发布'],['protection','服务器保护'],['','审计记录','audit'],['teachers','老师账号'],['classroom-takeovers','待接管','teachers'],['announcements','平台公告'],['security','账号安全']]
+    : [['','我的班级'],['class-requests','加入与移交'],['announcements','平台公告'],['security','账号安全']];
+  const selected = route => page === route || (route==='class-requests' && page.startsWith('class-requests/')) || (!route && (platform
+    ? ['watch-audit','audit'].includes(page)
+    : page==='deleted' || page.startsWith('class-manage/')));
+  root.innerHTML = `<div class="shell redesign-shell"><aside class="sidebar" id="workspace-navigation">${brand()}<span class="scope">${scope}</span>
+    <nav aria-label="${scope}">${navigation.map(([route,label,icon]) => `<a href="#${route}" ${selected(route) ? 'class="active" aria-current="page"' : ''}>${navIcon(icon ?? route)}${label}</a>`).join('')}
+      <a href="#guide" ${page === 'guide' || page.startsWith('guide/') ? 'class="active" aria-current="page"' : ''}>${navIcon('audit')}${platform ? '平台管理指南' : '使用指南'}</a>
       <a href="#support" ${page === 'support' ? 'class="active" aria-current="page"' : ''}>${navIcon('text')}支持与交流</a></nav>
     <div class="account"><span>${escapeHTML(user.name)}<br><small>${roleLabel[user.role]}</small></span><button data-action="logout">退出登录</button></div></aside>
-    <main class="workspace"><header><div><h1>${title}</h1><p>${escapeHTML(description)}</p></div><div class="actions">${actions}</div></header>${content}</main></div>`;
+    <main class="workspace"><div class="workspace-bar"><span>${scope} / ${title}</span><div class="mobile-brand">${brand()}</div>
+    <button type="button" id="menu" aria-expanded="false" aria-controls="workspace-navigation">菜单 ☰</button></div>
+    <div class="workspace-body"><header class="page-heading"><div><h1>${title}</h1><p>${escapeHTML(description)}</p></div><div class="actions">${actions}</div></header>${content}</div></main></div>`;
   document.querySelector('#menu').onclick=event=>{
-    event.currentTarget.setAttribute('aria-expanded',document.querySelector('.sidebar').classList.toggle('expanded'));
+    event.currentTarget.setAttribute('aria-expanded',document.querySelector('.redesign-shell').classList.toggle('menu-open'));
   };
 }
 
 async function showGuide(route, isCurrent) {
-  const sections = [['start', '快速开始'], ['teacher', '老师指南'], ['school', '学校管理员指南'], ['troubleshooting', '常见问题']];
+  const platform = user.role === 'platform_admin';
+  const title = platform ? '平台管理指南' : '使用指南';
+  const sections = platform
+    ? [['accounts', '老师账号与班级接管'], ['diagnostics', '设备诊断'], ['platform-updates', '版本发布'], ['protection', '服务器保护'], ['audit', '审计记录']]
+    : [['start', '快速开始'], ['teacher', '老师指南'], ['owner', '班主任指南'], ['troubleshooting', '常见问题']];
   const requested = route.split('/')[1];
-  const defaultSection = { teacher: 'teacher', school_admin: 'school' }[user.role] ?? 'start';
-  const active = requested === 'school-access' ? 'school' : sections.find(([id]) => id === requested)?.[0] ?? defaultSection;
+  const defaultSection = platform ? 'accounts' : 'teacher';
+  const active = sections.find(([id]) => id === requested)?.[0] ?? defaultSection;
   let guide = root.querySelector('.workspace-guide');
   if (!guide) {
-    shell('使用指南', '', `<section class="workspace-guide" aria-label="图解使用指南">
+    shell(title, '', `<section class="workspace-guide" aria-label="${title}">
       <nav class="guide-roles" aria-label="指南目录">${sections.map(([id, label]) => `<a href="#guide/${id}"><strong>${label}</strong></a>`).join('')}</nav>
       <div class="guide-chapters" aria-busy="true"><p role="status">正在加载使用指南…</p></div>
-    </section>`, '<a class="button secondary" href="/guide.html" target="_blank" rel="noopener">打开公开指南</a>');
+    </section>`, platform ? '' : '<a class="button secondary" href="/guide.html" target="_blank" rel="noopener">打开公开指南</a>');
     guide = root.querySelector('.workspace-guide');
   }
   for (const link of guide.querySelectorAll('.guide-roles a')) {
@@ -87,7 +105,13 @@ async function showGuide(route, isCurrent) {
   const container = guide.querySelector('.guide-chapters');
   if (!container.querySelector('.guide-chapter')) {
     try {
-      const response = await fetch('/guide.html');
+      const response = await fetch(platform ? '/api/platform/guide' : '/guide.html');
+      if (platform && response.status === 404) {
+        if (!isCurrent()) return;
+        container.innerHTML = '<p role="status">当前部署尚未配置平台管理指南。</p>';
+        container.removeAttribute('aria-busy');
+        return;
+      }
       if (!response.ok) throw new Error('加载指南失败');
       const documentHtml = new DOMParser().parseFromString(await response.text(), 'text/html');
       if (!isCurrent()) return;
@@ -103,15 +127,16 @@ async function showGuide(route, isCurrent) {
       container.replaceChildren(...chapters);
     } catch {
       if (!isCurrent()) return;
-      container.innerHTML = '<p role="status">暂时无法加载指南，可以通过右上方的「打开公开指南」查看。</p>';
+      container.innerHTML = platform
+        ? '<p role="status">暂时无法加载平台管理指南，请确认登录状态后刷新重试。</p>'
+        : '<p role="status">暂时无法加载指南，可以通过右上方的「打开公开指南」查看。</p>';
     }
     container.removeAttribute('aria-busy');
   }
   for (const chapter of container.querySelectorAll('.guide-chapter')) {
-    chapter.hidden = chapter.id !== active && !(active === 'school' && chapter.id === 'school-access');
+    chapter.hidden = chapter.id !== active;
   }
-  if (requested === 'school-access') container.querySelector('#school-access')?.scrollIntoView();
-  else if (requested) guide.scrollIntoView({ block: 'nearest' });
+  if (requested) guide.scrollIntoView({ block: 'nearest' });
 }
 
 function leaveSession(message) {
@@ -126,6 +151,29 @@ async function render() {
   disposePage = () => {};
   const sequence = ++renderSequence;
   const route = location.hash.slice(1);
+  const pairing = route.startsWith('pair/') ? route.slice(5) : null;
+  const joinClass = route.startsWith('join-class/') ? route.slice(11) : null;
+  const registrationRoute=/^(register(?:-email)?)(?:\/(.*))?$/.exec(route);
+  if (registrationRoute) {
+    const registration=await api('/account-registration');
+    if (sequence!==renderSequence) return;
+    const emailSignUp=registrationRoute[1]==='register-email' && registration.emailAvailable;
+    const returnRoute=registrationRoute[2] ?? '';
+    const next=/^(?:pair|join-class)\/[A-Za-z0-9_-]{43}$/.test(returnRoute) ? returnRoute : '';
+    const suffix=next ? '/'+escapeHTML(next) : '';
+    const modes=registration.emailAvailable?`<nav class="dashboard-tabs" aria-label="注册方式">
+      <a href="#register${suffix}"${emailSignUp?'':' aria-current="page"'}>用户名注册</a>
+      <a href="#register-email${suffix}"${emailSignUp?' aria-current="page"':''}>使用邮箱注册</a></nav>`:'';
+    authenticationPage(`<h1>老师注册</h1><p>注册后可扫码绑定一体机，或申请加入已有班级。</p>${modes}
+      <form data-action="register-account" data-next="${escapeHTML(next)}">
+      ${accountFields(emailSignUp)}
+      <section data-registration-verification hidden><p role="status"></p><div data-widget></div><button type="button" class="secondary" hidden>重试人机验证</button></section>
+      <button>注册账号</button></form><div class="between auth-links"><a href="#${escapeHTML(next)}">返回登录</a></div>`);
+    const registrationForm=root.querySelector('form[data-action=register-account]');
+    registrationForm.verification=registration.verification;
+    disposePage=()=>disposeRegistrationVerification(registrationForm);
+    return;
+  }
   if(route.startsWith('mfa-recover/')){location.replace('#forgot-password');return;}
   if(route==='forgot-password') {
     authenticationPage(`<h1>找回密码</h1><p>重置链接会发送到该账号已验证的邮箱。</p><form data-action="forgot-password">${field('username','邮箱或用户名','text','autocomplete="username" minlength="3" maxlength="254"')}<button>发送重置链接</button><p id="reset-request-result" role="status"></p></form><a href="#">返回登录</a>`);
@@ -135,41 +183,75 @@ async function render() {
     authenticationPage(`<h1>重置密码</h1><p>密码至少 8 个字符。</p><form data-action="email-reset"><input name="token" type="hidden" value="${escapeHTML(route.slice('email-reset/'.length))}">${field('password','新密码','password','minlength="8" maxlength="128" autocomplete="new-password"')}${field('confirmPassword','再次输入新密码','password','minlength="8" maxlength="128" autocomplete="new-password"')}<button>保存新密码</button></form><a href="#">返回登录</a>`);
     return;
   }
-  if (route.startsWith('account-reset/')) {
-    authenticationPage(`<h1>设置学校管理员密码</h1><p>链接仅能使用一次。完成后请使用学校管理员账号重新登录。</p><form data-action="redeem-account-link"><input name="token" type="hidden" value="${escapeHTML(route.slice(14))}">${field('password','新密码','password','minlength="8" maxlength="128" autocomplete="new-password"')}${field('confirmPassword','再次输入新密码','password','minlength="8" maxlength="128" autocomplete="new-password"')}<button>保存新密码</button></form><a href="#">返回登录</a>`);
-    return;
-  }
-  if (route.startsWith('join/')) {
-    const token = route.slice(5);
-    const [{school},registration]=await Promise.all([api(`/invites/${encodeURIComponent(token)}`),api('/account-registration')]);
-    if (sequence !== renderSequence) return;
-    authenticationPage(`<h1>加入${escapeHTML(school.name)}</h1><p>${escapeHTML(school.region)} · 注册后等待学校管理员审批。</p><form data-action="register-teacher">
-      <input type="hidden" name="inviteToken" value="${escapeHTML(token)}">
-      ${field('name', '姓名', 'text', 'minlength="2" maxlength="40" autocomplete="name"')}
-      ${accountFields(registration)}<button>注册并申请加入</button></form><a class="back" href="#">已有账号，返回登录</a>`);
-    return;
-  }
-  if (route === 'apply') {
-    const registration=await api('/account-registration');
-    if(sequence!==renderSequence)return;
-    authenticationPage(`<h1>申请开通学校</h1><p>审核通过后，你将成为本校管理员。</p><form data-action="apply">
-      ${field('schoolName', '学校完整名称', 'text', 'minlength="2" maxlength="100" autocomplete="organization"')}
-      ${field('region', '所在地区', 'text', 'minlength="2" maxlength="100" placeholder="省 / 市 / 区县"')}
-      <div class="form-grid">${field('contact', '联系人', 'text', 'minlength="2" maxlength="40" autocomplete="name"')}${field('phone', '联系电话', 'tel', 'minlength="7" maxlength="32" autocomplete="tel"')}</div>
-      ${accountFields(registration)}<button>提交学校申请</button></form><a class="back" href="#">返回登录</a>`);
-    return;
-  }
   if (!user) {
     authenticationPage(`<h1>登录教室连接</h1><form data-action="login">
       ${field('username', '邮箱或用户名', 'text', 'autocomplete="username" maxlength="254"')}
       ${field('password', '密码', 'password', 'autocomplete="current-password" minlength="8" maxlength="128"')}
       <a class="recover" href="#forgot-password">忘记密码？</a><button>登录</button></form>
-      <div class="between auth-links"><button class="text-btn" type="button" data-action="teacher-link">老师注册</button><a href="#apply">申请开通学校</a></div>
-      <p id="invite-help" hidden>请向学校管理员索取本校注册链接或二维码。</p>
-      <nav class="public-links" aria-label="平台资源">
-        <a href="/downloads.html">↓ 下载 Windows 学生端</a>
-        <a class="guide-entry" href="/guide.html">使用指南</a>
-      </nav>`, homeSupport);
+      <div class="between auth-links"><a href="#register${pairing || joinClass ? '/'+escapeHTML(route) : ''}">老师注册</a></div>
+      `, homeSupport);
+    return;
+  }
+  if (pairing && user.role==='teacher') {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(pairing)) throw new Error('请求无效，请重新扫描一体机二维码');
+    let showingReview=false;
+    let timer;
+    disposePage=()=>clearTimeout(timer);
+    const poll=async()=>{
+      let result;
+      try {
+        result=await api('/device-pairings/progress',{code:pairing});
+      } catch (error) {
+        if (sequence!==renderSequence) return;
+        notify(error.message,true);
+        if (showingReview) timer=setTimeout(poll,3000);
+        return;
+      }
+      if (sequence!==renderSequence) return;
+      if (result.status==='bound') {
+        location.hash='class-manage/'+result.classroomId;
+        notify('一体机已绑定，班级已创建');
+      } else if (result.status==='review') {
+        if (!showingReview) shell('请在一体机确认绑定','待绑定班级 · '+result.name,'<section class="panel"><p>请核对一体机上显示的账号和班级，再点击「确认绑定」。</p></section>');
+        showingReview=true;
+        timer=setTimeout(poll,2000);
+      } else if (result.status==='waiting') {
+        const {classrooms}=await api('/classrooms');
+        if (sequence!==renderSequence) return;
+        const options=classrooms.filter(room=>room.isOwner && room.status==='active').map(room=>
+          `<option value="${escapeHTML(room.id)}" data-bound="${!!room.deviceId}">${escapeHTML(room.name)}${room.deviceId?'（已绑定）':''}</option>`).join('');
+        shell('绑定一体机','',`<form class="panel" data-action="scan-pairing" data-code="${escapeHTML(pairing)}">
+          ${options?`<label>绑定到<select name="classroomId"><option value="">创建新班级</option>${options}</select></label>`:''}
+          ${field('name','班级名称','text','maxlength="60"')}
+          <label class="checkbox-label" id="replace-device" hidden><input type="checkbox" name="replace">确认替换原设备，旧设备将立即解绑</label>
+          <button>提交给一体机确认</button></form>`);
+        const form=root.querySelector('[data-action=scan-pairing]');
+        const select=form.elements.classroomId;
+        if (select) select.onchange=()=>{
+          form.elements.name.disabled=!!select.value;
+          form.elements.name.closest('label').hidden=!!select.value;
+          const replacing=select.selectedOptions[0]?.dataset.bound==='true';
+          form.elements.replace.closest('label').hidden=!replacing;
+          form.elements.replace.required=replacing;
+          form.elements.replace.checked=false;
+        };
+      } else {
+        shell('绑定一体机','','<section class="panel"><p>这个二维码已失效或已被使用。请在一体机重新生成二维码。</p></section>');
+      }
+    };
+    await poll();
+    return;
+  }
+  if (joinClass !== null && user.role==='teacher') {
+    try {
+      const room=await api('/classroom-invitations/preview',{code:joinClass});
+      if (sequence!==renderSequence) return;
+      shell('申请加入班级', room.name,
+        `<form class="panel" data-action="join-by-invitation" data-code="${escapeHTML(joinClass)}"><p>申请提交后，由班主任审批。</p><button>申请加入</button></form>`);
+    } catch (error) {
+      if (sequence!==renderSequence) return;
+      shell('申请加入班级','',`<p class="panel" role="alert">${escapeHTML(error.message)}</p>`);
+    }
     return;
   }
   if (route === 'guide' || route.startsWith('guide/')) {
@@ -200,38 +282,28 @@ async function render() {
     await mountSecurity(shell,notify,()=>sequence===renderSequence);
     return;
   }
-  if(route==='administrators' && user.role==='school_admin') {
-    await mountSchoolAdministrators(shell,notify,()=>sequence===renderSequence,leaveSession);
-    return;
-  }
-  if(route==='administrator-invitation' && user.role==='teacher') {
-    await mountAdministratorInvitation(shell,notify,()=>sequence===renderSequence,leaveSession);
-    return;
-  }
-  if(route==='diagnostics' && ['platform_admin','school_admin'].includes(user.role)) {
-    await mountDeviceHealth(shell,notify,()=>sequence===renderSequence,user.role==='platform_admin');return;
+  if(route==='diagnostics' && user.role==='platform_admin') {
+    await mountDeviceHealth(shell,()=>sequence===renderSequence);return;
   }
   if(route==='releases' && user.role==='platform_admin'){await mountReleases(shell,notify,()=>sequence===renderSequence);return;}
-  if (route === 'watch-audit' && ['platform_admin','school_admin'].includes(user.role)) {
+  if(route==='teachers' && user.role==='platform_admin'){await mountTeacherAccounts(shell,notify,()=>sequence===renderSequence);return;}
+  if(route==='classroom-takeovers' && user.role==='platform_admin'){await mountClassroomTakeovers(shell,notify,()=>sequence===renderSequence);return;}
+  if (route === 'watch-audit' && user.role==='platform_admin') {
     await mountPlatform(route,shell,notify,()=>sequence===renderSequence,user.role==='platform_admin');
     return;
   }
   if (user.role === 'platform_admin') {
-    if (['schools','schools-closed','audit','announcements'].includes(route)) {
+    if (['audit','announcements'].includes(route)) {
       await mountPlatform(route,shell,notify,()=>sequence===renderSequence,true);
       return;
     }
     if (route === 'protection') {
-      shell('服务器保护', '自动检测负载，优先维持现有观看与通知。', '<a href="#">← 返回学校申请</a><section class="panel"><h2>实时状态</h2><p id="protection-state" role="status">正在读取…</p><p id="protection-metrics"></p><p>持续高负载时临时使用流畅画质；严重过载或监测异常时暂停新增观看。恢复后分批恢复画质。</p></section>');
+      shell('服务器保护', '查看实时负载、观看上限、备份和告警。', '<div class="dashboard-split" id="protection-layout"><div><section class="panel"><h2>实时状态</h2><p id="protection-state" role="status">正在读取…</p><p id="protection-metrics"></p><p>持续高负载时临时使用流畅画质；严重过载或监测异常时暂停新增观看。恢复后分批恢复画质。</p></section><section class="panel" id="operations-panel"></section></div><section class="panel" id="watch-limit-panel"></section></div>');
       let stopped = false;
-      const limitPanel = document.createElement('section');
-      limitPanel.className = 'panel';
-      document.querySelector('.workspace').append(limitPanel);
+      const limitPanel = document.querySelector('#watch-limit-panel');
       let limitInitialized = false;
-      const operations = document.createElement('section');
-      operations.className = 'panel';
+      const operations = document.querySelector('#operations-panel');
       operations.innerHTML = '<h2>备份与故障告警</h2><p id="operations-status" role="status">正在读取…</p><p id="backup-status"></p><p id="mail-status"></p><p>每天凌晨3点备份，保留最近14份。当前副本在本服务器；整机断网或关机需要外部监测才能通知。</p>';
-      document.querySelector('.workspace').append(operations);
       const update = async () => {
         try {
           const state = await api('/server-protection');
@@ -239,24 +311,30 @@ async function render() {
           document.querySelector('#protection-state').textContent = ({ normal: '正常', degraded: '保护中：流畅画质', critical: '保护中：暂停新增观看', disabled: '自动保护未启用' })[state.level] + (state.telemetryHealthy ? '' : ' · 负载监测尚未就绪或异常');
           if (!limitInitialized) {
             limitInitialized = true;
-            limitPanel.innerHTML = `<form><h2>观看上限</h2>${watchLimitField('全平台同时观看上限',state.maxWatches)}
-              <p>降低上限后，现有观看可以继续，新观看需等名额空出。</p><button>保存观看上限</button></form>`;
+            limitPanel.innerHTML = `<form class="dashboard-form"><h2>观看上限</h2>
+              ${watchLimitField('总观看上限','maxWatches',state.maxWatches)}
+              ${watchLimitField('中继观看上限','maxRelayWatches',state.maxRelayWatches,0)}
+              <p>总上限包含直连和中继。中继满额时，新观看仍可尝试直连。设为 0 时，新增观看只尝试直连。</p>
+              <p>调低上限后，现有观看可继续。新观看或切换到中继需要有空余名额。</p>
+              <div class="actions"><button>保存观看上限</button></div></form>`;
             const form = limitPanel.querySelector('form');
-            const readLimit = bindWatchLimit(form);
+            const readTotal = bindWatchLimit(form,'maxWatches');
+            const readRelay = bindWatchLimit(form,'maxRelayWatches');
             form.onsubmit = async event => {
               event.preventDefault();
               const button = form.querySelector('button');
               button.disabled = true;
               try {
-                await api('/server-protection/watch-limit', { maxWatches: readLimit() });
-                if (!stopped) { notify('已保存全平台观看上限'); await update(); }
+                await api('/server-protection/watch-limit', {maxWatches:readTotal(),maxRelayWatches:readRelay()});
+                if (!stopped) { notify('已保存观看上限'); await update(); }
               } catch (error) {
                 if (!stopped) notify(error.message,true);
               } finally { button.disabled = false; }
             };
           }
           const sample = state.sample;
-          document.querySelector('#protection-metrics').textContent = `当前观看 ${state.watches} 路 / 保护上限 ${state.maxWatches === null ? '不限' : state.maxWatches + ' 路'}` + (sample ? `；CPU ${(sample.cpu * 100).toFixed(1)}%；可用内存 ${(sample.memoryAvailable / 1024 ** 2).toFixed(0)} MB；出站 ${sample.outboundMbps.toFixed(1)} Mbps` : '');
+          const limitText = value => value === null ? '不限' : value+' 路';
+          document.querySelector('#protection-metrics').textContent = `当前观看 ${state.watches} 路 / 总上限 ${limitText(state.maxWatches)}；当前中继 ${state.relayWatches} 路 / 中继上限 ${limitText(state.maxRelayWatches)}` + (sample ? `；CPU ${(sample.cpu * 100).toFixed(1)}%；可用内存 ${(sample.memoryAvailable / 1024 ** 2).toFixed(0)} MB；出站 ${sample.outboundMbps.toFixed(1)} Mbps` : '');
           const status = await api('/operations');
           if (stopped || sequence !== renderSequence) return;
           document.querySelector('#operations-status').textContent = !status.enabled ? '运维监测未启用' : status.stale ? '运维监测中断或尚未启动' : status.alerts?.length ? status.alerts.join('；') : '监测正常，暂无故障';
@@ -269,80 +347,45 @@ async function render() {
       await update();
       return;
     }
-    const { schools } = await api('/school-applications');
-    if (sequence !== renderSequence) return;
-    const rejectedPage = route === 'applications-rejected';
-    const rejectedCount = schools.filter(school => school.status === 'rejected').length;
-    const visibleSchools = schools.filter(school => (school.status === 'rejected') === rejectedPage);
-    const pendingGroups = new Map();
-    for (const school of visibleSchools) {
-      if (school.status !== 'pending') continue;
-      const key = school.applicationGroup ?? school.id;
-      if (!pendingGroups.has(key)) pendingGroups.set(key, []);
-      pendingGroups.get(key).push(school);
-    }
-    const orderedSchools = visibleSchools.flatMap(school => {
-      if (school.status !== 'pending') return [school];
-      const group = pendingGroups.get(school.applicationGroup ?? school.id);
-      return group[0] === school ? group : [];
-    });
-    const rows = orderedSchools.map((school) => {
-      const group = school.status === 'pending' && pendingGroups.get(school.applicationGroup ?? school.id);
-      const label = group && group.length > 1 && group[0] === school ? `<br><small>同校 ${group.length} 份待审申请</small>` : '';
-      const operations = school.status === 'pending' ? `<div class="actions"><button class="small" data-action="approve-school" data-id="${school.id}">批准开通</button><button class="small danger" data-action="reject-school" data-id="${school.id}">拒绝</button></div>` : '—';
-      return `<tr><td><strong>${escapeHTML(school.name)}</strong><br><small>${escapeHTML(school.region)}</small>${label}</td><td>${escapeHTML(school.contact)}<br><small>${escapeHTML(school.phone)}</small></td><td><span class="status ${school.status}">${statusLabel[school.status]}</span></td><td>${new Date(school.createdAt).toLocaleDateString('zh-CN')}</td>${rejectedPage ? '' : `<td>${operations}</td>`}</tr>`;
-    }).join('');
-    shell(rejectedPage?'已拒绝申请':'学校申请',
-      rejectedPage?'查看未通过审核的学校接入申请。':'审核学校接入申请，开通各校独立管理空间。',
-      `<section class="panel"><h2>共 ${visibleSchools.length} 份申请</h2>${rows ? `<div class="table-scroll"><table><thead><tr><th>学校</th><th>联系人</th><th>状态</th><th>申请日期</th>${rejectedPage ? '' : '<th>操作</th>'}</tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="empty">${rejectedPage?'暂无已拒绝申请':'暂无学校申请'}</div>`}</section>`,
-      rejectedPage?'<a class="button secondary" href="#">← 返回学校申请</a>':`<a class="button secondary" href="#applications-rejected">已拒绝申请（${rejectedCount}）</a>`);
+    await mountPlatform('audit',shell,notify,()=>sequence===renderSequence,true);
     return;
   }
   if (route === 'announcements') {
     await mountPlatform(route,shell,notify,()=>sequence===renderSequence,false);
     return;
   }
-  if (route === 'deleted' && user.role === 'school_admin') {
+  if (route === 'deleted') {
     const { classrooms: deleted } = await api('/classrooms/deleted');
     if (sequence !== renderSequence) return;
-    shell('已删除班级', '共 '+deleted.length+' 个可恢复班级。恢复后需重新确认设备绑定和老师授权。', `<section class="panel">${deleted.map((entry) => `<article class="classroom-card"><h3>${escapeHTML(entry.name)}</h3><p>删除时间 ${formatTime(entry.deletedAt)}<br>可恢复至 ${formatTime(entry.deletedAt+recoveryPeriod)}</p><button data-action="restore-classroom" data-id="${entry.id}" data-name="${escapeHTML(entry.name)}">恢复班级</button></article>`).join('') || '<div class="empty">暂无可恢复的班级</div>'}</section>`, '<a class="button secondary" href="#">← 返回班级管理</a>');
+    shell('已删除班级', '共 '+deleted.length+' 个可恢复班级。恢复后需重新确认设备绑定和老师授权。', `<section class="panel">${deleted.map((entry) => `<article class="classroom-card"><h3>${escapeHTML(entry.name)}</h3><p>删除时间 ${formatTime(entry.deletedAt)}<br>可恢复至 ${formatTime(entry.deletedAt+recoveryPeriod)}</p><button data-action="restore-classroom" data-id="${entry.id}" data-name="${escapeHTML(entry.name)}">恢复班级</button></article>`).join('') || '<div class="empty">暂无可恢复的班级</div>'}</section>`, '<a class="button secondary" href="#">← 返回我的班级</a>');
+    return;
+  }
+  if (user.role === 'teacher' && (route === 'class-requests' || route.startsWith('class-requests/') || route.startsWith('class-manage/'))) {
+    const [,first,second] = route.split('/');
+    const classroomId = route.startsWith('class-manage/') ? first : null;
+    await mountClassroomMemberships({classroomId,section:classroomId ? second : first,
+      shell,escape:escapeHTML,notify,refresh:render,isCurrent:()=>sequence===renderSequence});
     return;
   }
   const [{ classrooms }, deleted] = await Promise.all([
     api('/classrooms'),
-    route === '' && user.role === 'school_admin' ? api('/classrooms/deleted') : null,
+    route === '' ? api('/classrooms/deleted') : null,
   ]);
   if (sequence !== renderSequence) return;
-  if (route === 'teachers' && user.role === 'school_admin') {
-    const [{ teachers }, invite] = await Promise.all([api('/teachers'), api('/school/invite')]);
-    if (sequence !== renderSequence) return;
-    shell('老师与权限', user.schoolName, `<section class="panel invite-panel"><div><h2>邀请本校老师</h2><p>分享链接或二维码，老师注册后由你审批授权。</p><label>本校注册链接<input readonly value="${escapeHTML(invite.url)}" aria-label="本校注册链接"></label></div><img width="160" height="160" src="${escapeHTML(invite.qrCode)}" alt="本校老师注册二维码"></section>
-      ${teachers.map((teacher) => `<section class="panel"><h2>${escapeHTML(teacher.name)} <small>· ${escapeHTML(teacher.username)}</small></h2><form data-action="authorize-teacher" data-id="${teacher.id}"><label class="checkbox-label"><input type="checkbox" name="active" ${teacher.active ? 'checked' : ''}>启用账号，允许登录</label><div class="check-list">${classrooms.map((classroom) => `<label><input type="checkbox" name="classroomIds" value="${classroom.id}" ${teacher.classroomIds.includes(classroom.id) ? 'checked' : ''}>${escapeHTML(classroom.name)}</label>`).join('') || '<p>请先创建班级，再分配访问权限。</p>'}</div><button class="small">保存审批与权限</button></form></section>`).join('') || '<div class="panel empty">暂无老师注册申请</div>'}`);
-    return;
-  }
-  if (route === 'devices' && user.role === 'school_admin') {
-    const { devices } = await api('/devices');
-    if (sequence !== renderSequence) return;
-    const names = { pending: '待批准', approved: '已绑定', replaced: '已替换', rejected: '已拒绝' };
-    shell('学生端接入', '确认教室中的设备，再批准绑定。替换设备会立即结束旧设备的观看连接。', `<section class="panel"><form data-action="approve-devices"><div class="actions"><h2>本校设备申请</h2><button class="secondary small">批量批准所选申请</button></div><div class="table-scroll"><table><thead><tr><th>选择</th><th>班级与设备</th><th>绑定状态</th><th>连接</th><th>操作</th></tr></thead><tbody>${devices.map((device) => {
-      const replace = devices.some((other) => other.classroomId === device.classroomId && other.status === 'approved');
-      return `<tr><td>${device.status === 'pending' ? `<input type="checkbox" name="deviceIds" value="${device.id}" aria-label="选择${escapeHTML(device.name)}">` : ''}</td><td>${escapeHTML(device.classroomName)}<br><small>${escapeHTML(device.name)}</small></td><td>${names[device.status]}</td><td>${device.online ? '在线' : '离线'}</td><td>${device.status === 'pending' ? `<button type="button" class="small ${replace ? 'danger' : ''}" data-action="approve-device" data-id="${device.id}" data-replace="${replace}">${replace ? '确认替换旧设备' : '批准绑定'}</button>` : '—'}</td></tr>`;
-    }).join('')}</tbody></table></div>${devices.length ? '' : '<div class="empty">暂无设备申请，请在教室一体机安装学生端并选择学校和班级。</div>'}</form></section>`);
-    return;
-  }
   if (route.startsWith('classroom/')) {
     const classroom = classrooms.find((entry) => entry.id === route.slice(10));
     if (!classroom) throw new Error('班级不存在或尚未获得授权');
-    if (classroom.status!=='active') throw new Error('班级已停用');
+    if (classroom.status!=='active') throw new Error('班级当前不可用');
     showViewer(root,brand(),user,classroom,classrooms);
     disposePage=mountClassroom(classroom,notify);
     return;
   }
-  showClasses(shell,classrooms,user,deleted?.classrooms.length);
+  showClasses(shell,classrooms,deleted?.classrooms.length);
 }
 
 function classroomMediaDialog(button) {
   const dialog = document.createElement('dialog');
+  dialog.className = 'dashboard-dialog';
   dialog.setAttribute('aria-labelledby', 'classroom-media-title');
   const setting = (name, label) => `<label><span id="share-${name}-label">${label}</span><select name="${name}" aria-labelledby="share-${name}-label">
     <option value="1">开</option><option value="0">关</option>
@@ -350,7 +393,7 @@ function classroomMediaDialog(button) {
   dialog.innerHTML = `<form><h2 id="classroom-media-title">${escapeHTML(button.dataset.name)} · 媒体共享</h2>
     <p>关闭共享会停止该来源正在进行的采集。设备仍需获得 Windows 的访问许可。</p>
     ${setting('camera', '教室摄像头')}${setting('microphone', '教室麦克风')}
-    <label class="checkbox-label"><input type="checkbox" name="allowCalls">允许本校管理员和获授权老师发起通话，由教室自动接通</label>
+    <label class="checkbox-label"><input type="checkbox" name="allowCalls">允许获授权的老师发起通话，由教室自动接通</label>
     <p>语音通话需要开启麦克风共享，视频通话还需要开启摄像头共享。请在启用前告知教室现场人员。</p>
     <p role="alert"></p><div class="actions"><button>保存共享设置</button><button type="button" class="secondary">取消</button></div></form>`;
   const form = dialog.querySelector('form');
@@ -385,28 +428,55 @@ function classroomMediaDialog(button) {
 }
 
 async function classroomDialog(button, action) {
-  const id = button.dataset.id;
+  const id = encodeURIComponent(button.dataset.id);
   const affected = action === 'delete' ? await api(`/classrooms/${id}/impact`) : null;
+  if (!button.isConnected) return;
   const name = affected?.name ?? button.dataset.name;
-  const complex = affected && (affected.devices.length > 0 || affected.teacherCount > 0);
   const dialog = document.createElement('dialog');
+  dialog.className = 'dashboard-dialog';
   dialog.setAttribute('aria-labelledby', 'classroom-dialog-title');
-  const title = { rename: '重命名班级', restore: '恢复班级', delete: '删除班级' }[action];
-  dialog.innerHTML = `<form><h2 id="classroom-dialog-title">${title}：${escapeHTML(name)}</h2>${action === 'delete' ? `<p>该班有 ${affected.devices.length} 台已绑定或待审批设备、${affected.teacherCount} 位获授权老师。</p><p>删除会使设备绑定和班级授权失效，终止观看、收音和通知。老师账号及其他班级不受影响。30天内可恢复班级，但设备和授权需重新确认。</p>${affected.devices.length ? `<p>设备：${affected.devices.map((device) => escapeHTML(device.name)).join('、')}</p>` : ''}${complex ? field('confirmName', '输入班级名称确认删除', 'text', 'autocomplete="off"') : '<label class="checkbox-label"><input type="checkbox" required>确认删除这个未绑定、未授权的班级</label>'}` : `${action === 'restore' ? '<p>设备和老师授权不会自动恢复。如已有同名班级，请填写其他名称。</p>' : ''}${field('name', '班级名称', 'text', `maxlength="60" value="${escapeHTML(name)}"`)}`}<p role="alert"></p><div class="actions"><button>${title}</button><button type="button" class="secondary">取消</button></div></form>`;
+  const title = { rename: '重命名班级', restore: '恢复班级', delete: '删除班级', unbind: '解除一体机绑定' }[action];
+  const confirmLabel = { delete: '确认删除班级', unbind: '确认解绑' }[action] ?? title;
+  let details;
+  if (affected) {
+    details = `<p>受影响的一体机 ${affected.devices.length} 台，已授权老师 ${affected.teacherCount} 人。</p>
+      <p>删除会撤销设备绑定和本班老师授权。30 天内可恢复班级，设备和老师授权需重新设置。</p>
+      ${field('confirmName', '输入班级名称确认删除', 'text', 'maxlength="60" autocomplete="off"')}`;
+  } else if (action === 'unbind') {
+    details = `<p>一体机：${escapeHTML(button.dataset.deviceName)}</p>
+      <p>解绑会结束当前观看和通话，旧设备也无法再接收本班的新通知。班级和老师授权会保留。</p>`;
+  } else {
+    details = `${action === 'restore' ? '<p>设备和老师授权不会自动恢复。如已有同名班级，请填写其他名称。</p>' : ''}
+      ${field('name', '班级名称', 'text', `maxlength="60" value="${escapeHTML(name)}"`)}`;
+  }
+  dialog.innerHTML = `<form><h2 id="classroom-dialog-title">${title}：${escapeHTML(name)}</h2>${details}
+    <p role="alert"></p><div class="actions"><button type="submit"${affected ? ' class="danger" disabled' : ''}>${confirmLabel}</button>
+    <button type="button" class="secondary"${action === 'unbind' ? ' autofocus' : ''}>取消</button></div></form>`;
+  const form = dialog.querySelector('form');
+  const submit = form.querySelector('[type="submit"]');
+  const nameMatches = () => !affected || form.elements.confirmName.value === name;
+  let submitting = false;
+  if (affected) form.oninput = () => { submit.disabled = submitting || !nameMatches(); };
   dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
   dialog.onclose = () => dialog.remove();
-  dialog.querySelector('form').onsubmit = async (event) => {
+  form.onsubmit = async (event) => {
     event.preventDefault();
     event.stopPropagation();
-    const submit = dialog.querySelector('button');
+    if (submitting || !nameMatches()) return;
+    submitting = true;
     submit.disabled = true;
     try {
-      await api(`/classrooms/${id}/manage`, { action, ...Object.fromEntries(new FormData(event.target)) });
+      if (action === 'unbind') {
+        await api(`/classrooms/${id}/unbind-device`, {deviceId:button.dataset.deviceId});
+      } else {
+        await api(`/classrooms/${id}/manage`, { action, ...Object.fromEntries(new FormData(form)) });
+      }
       dialog.close();
-      await render();
-      notify(`${title}成功`);
+      if (action==='delete') location.hash='deleted';
+      else await render();
+      notify(action === 'unbind' ? '已解除一体机绑定' : `${title}成功`);
     } catch (error) { dialog.querySelector('[role="alert"]').textContent = error.message; }
-    finally { submit.disabled = false; }
+    finally { submitting = false; submit.disabled = !nameMatches(); }
   };
   document.body.append(dialog);
   dialog.showModal();
@@ -438,47 +508,38 @@ root.addEventListener('submit', (event) => {
         form.reset();
         leaveSession('密码已重置，请使用新密码登录');
         break;
-      case 'redeem-account-link':
-        if (body.password !== body.confirmPassword) throw new Error('两次输入的密码不一致');
-        await api('/account-links/redeem', { token: body.token, password: body.password });
-        form.reset();
-        user=null;
-        location.hash='';
-        notify('密码已设置，请重新登录');
-        break;
       case 'login':
         await api('/login', body);
         user = (await api('/me')).user;
         await render();
         break;
-      case 'apply': {
-        const result = await api('/school-applications', body);
-        location.hash = '';
-        notify(result.message);
+      case 'register-account': {
+        if(body.password!==body.confirmPassword)throw new Error('两次输入的密码不一致');
+        const token=registrationVerificationToken(form);
+        try {
+          await api('/teachers/register',{...body,verificationToken:token});
+        } catch (error) {
+          if (form.verification && (token || error.code==='registration-verification-required')) {
+            await showRegistrationVerification(form,form.verification);
+            if (error.status===503) throw new Error('人机验证暂不可用，请稍后重试');
+          }
+          throw error;
+        }
+        if (location.hash.slice(1)===form.dataset.next) await render();
+        else location.hash=form.dataset.next;
+        notify('注册成功，请登录');
         break;
       }
-      case 'create-classroom':
-        await api('/classrooms', body);
+      case 'scan-pairing':
+        await api('/device-pairings/scan',{code:form.dataset.code,name:body.name,classroomId:body.classroomId,replace:body.replace==='on'});
         await render();
-        notify('班级已添加');
         break;
-      case 'register-teacher':
-        await api('/teachers/register', body);
-        location.hash = '';
-        notify('注册已提交，请等待学校管理员审批。');
+      case 'join-by-invitation':
+        await api('/classroom-invitations/join',{code:form.dataset.code});
+        location.hash='class-requests';
+        notify('已提交加入申请');
         break;
-      case 'authorize-teacher':
-        await api(`/teachers/${form.dataset.id}/authorization`, { active: new FormData(form).has('active'), classroomIds: new FormData(form).getAll('classroomIds') });
-        notify('账号状态与班级权限已保存');
-        break;
-      case 'approve-devices': {
-        const deviceIds = new FormData(form).getAll('deviceIds');
-        if (!deviceIds.length) throw new Error('请先选择待批准的设备');
-        await api('/devices/approval', { deviceIds, replace: false });
-        await render();
-        notify('设备已批准绑定');
-        break;
-      }
+
     }
   });
 });
@@ -492,7 +553,7 @@ root.addEventListener('click', (event) => {
         const form=button.form;
         if(!form.elements.email.reportValidity())return;
         const email=form.elements.email.value;
-        const result=await api('/account-registration/email',{email,purpose:form.dataset.action==='apply'?'school':'teacher',inviteToken:form.elements.inviteToken?.value});
+        const result=await api('/account-registration/email',{email});
         if(!form.isConnected || form.elements.email.value!==email)return;
         form.elements.emailChallenge.value=result.challenge;
         form.elements.emailCode.value='';
@@ -504,37 +565,15 @@ root.addEventListener('click', (event) => {
       case 'classroom-media': classroomMediaDialog(button); break;
       case 'restore-classroom': await classroomDialog(button, 'restore'); break;
       case 'delete-classroom': await classroomDialog(button, 'delete'); break;
-      case 'pause-classroom':
-      case 'resume-classroom': {
-        const action = button.dataset.action.startsWith('pause') ? 'pause' : 'resume';
-        if (!confirm(action === 'pause' ? `停用“${button.dataset.name}”将立即停止观看、收音和通知，保留设备与老师授权。确认停用？` : `恢复“${button.dataset.name}”后原设备和老师授权将重新可用，确认恢复？`)) return;
-        await api(`/classrooms/${button.dataset.id}/manage`, { action });
-        await render();
-        break;
-      }
+      case 'unbind-classroom': await classroomDialog(button, 'unbind'); break;
       case 'logout':
         await api('/logout', {});
         user = null;
         location.hash = '';
         await render();
         break;
-      case 'teacher-link': document.querySelector('#invite-help').hidden=false;break;
       case 'refresh': await render(); break;
-      case 'approve-device': {
-        const replace = button.dataset.replace === 'true';
-        if (replace && !confirm('确认替换这个班级的原设备？原绑定与已有观看连接会立即失效。')) return;
-        await api('/devices/approval', { deviceIds: [button.dataset.id], replace });
-        await render();
-        notify('设备绑定已更新');
-        break;
-      }
-      case 'approve-school':
-      case 'reject-school':
-        if (button.dataset.action === 'reject-school' && !confirm('确认拒绝这所学校的申请？')) return;
-        await api(`/school-applications/${button.dataset.id}/decision`, { decision: button.dataset.action === 'approve-school' ? 'approved' : 'rejected' });
-        await render();
-        notify('审核结果已保存');
-        break;
+
     }
   });
 });
