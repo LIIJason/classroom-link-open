@@ -11,8 +11,8 @@ import {setup} from './helpers.js';
 test('正式下载页明确未签名，只有平台管理员可配置设备推送与安装时段',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'classroom-release-ui-'));t.after(()=>rm(directory,{recursive:true,force:true}));
   const key=generateKeyPairSync('ed25519'),publicKey=key.publicKey.export({type:'spki',format:'der'}).toString('base64'),bytes=Buffer.alloc(2048);
-  const release={protocol,version:'0.4.12',filename:'ClassroomStudent-Setup-0.4.12-x64.exe',bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),platform:'win32',arch:'x64',notes:'测试版本，不是实际安装器',publisher:{verified:false,thumbprint:null},publishedAt:Date.now()};
-  const payload=JSON.stringify(release);await writeFile(join(directory,release.filename),bytes);await writeFile(join(directory,'0.4.12.json'),JSON.stringify({payload,signature:sign(null,Buffer.from(payload),key.privateKey).toString('base64')}));
+  const release={protocol,version:'0.2.29',filename:'ClassroomStudent-Setup-0.2.29-x64.exe',bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),platform:'win32',arch:'x64',notes:'测试版本，不是实际安装器',publisher:{verified:false,thumbprint:null},publishedAt:Date.now()};
+  const payload=JSON.stringify(release);await writeFile(join(directory,release.filename),bytes);await writeFile(join(directory,'0.2.29.json'),JSON.stringify({payload,signature:sign(null,Buffer.from(payload),key.privateKey).toString('base64')}));
   const oldRelease = {...release,version:'0.4.10',filename:'ClassroomStudent-Setup-0.4.10-x64.exe'};
   const oldPayload = JSON.stringify(oldRelease);
   await writeFile(join(directory,oldRelease.filename),bytes);
@@ -37,7 +37,9 @@ test('正式下载页明确未签名，只有平台管理员可配置设备推�
   assert.equal(await anonymous.evaluate(()=>window.copiedHash),release.sha256);
   assert.equal(await anonymous.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   const context=await browser.newContext();await context.addCookies([{name:'classroom_session',value:platform.cookie.slice('classroom_session='.length),url:origin,httpOnly:true,sameSite:'Strict'}]);
-  const page=await context.newPage();await page.goto(origin+'/#releases');await page.getByRole('heading',{name:'0.4.12',exact:true}).waitFor();
+  const page=await context.newPage();await page.goto(origin+'/#releases');
+  await page.locator('[data-version="0.2.29"]').click();
+  await page.getByRole('heading',{name:'0.2.29',exact:true}).waitFor();
   await page.getByRole('button',{name:'发布设置'}).click();
   assert.equal(await page.getByLabel('启用分批推送',{exact:true}).isDisabled(),false);
   await page.getByLabel('班级或设备名称').fill('一班');
@@ -47,7 +49,7 @@ test('正式下载页明确未签名，只有平台管理员可配置设备推�
   await page.getByLabel('启用分批推送',{exact:true}).check();
   await page.getByRole('button',{name:'保存发布策略',exact:true}).click();
   await page.getByText('发布策略已保存',{exact:true}).waitFor();
-  assert.deepEqual((await platform('/platform/releases')).body.releases[0].rollout,{enabled:1,percentage:0,deviceIds:[device.id],startHour:21,endHour:5});
+  assert.deepEqual((await platform('/platform/releases')).body.releases.find(item=>item.version===release.version).rollout,{enabled:1,percentage:0,deviceIds:[device.id],startHour:21,endHour:5});
   await page.getByText(/21:00–05:00/).waitFor();
   await page.getByRole('button',{name:'暂停推送',exact:true}).click();await page.getByText('已暂停，设备名单保留',{exact:true}).waitFor();
   await page.getByRole('button',{name:'推送给所选试点',exact:true}).click();await page.getByText('推送已开启',{exact:true}).waitFor();

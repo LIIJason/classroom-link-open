@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { HttpError, requireRole, text } from './auth.js';
+import { hashToken, HttpError, requireRole, text } from './auth.js';
 import { transaction } from './database.js';
 
 const retention = 30 * 24 * 60 * 60 * 1000;
@@ -25,11 +25,10 @@ export function classroomRoutes(database, hub) {
     if (!classroom) throw new HttpError(404, '班级不存在');
     return classroom;
   }
-  function impact(id) {
-    return {
-      devices: database.prepare("SELECT id, name, status FROM devices WHERE classroom_id = ? AND status = 'approved'").all(id),
-      teacherCount: database.prepare('SELECT COUNT(*) AS count FROM grants WHERE classroom_id = ?').get(id).count,
-    };
+  function impact({id,name}) {
+    const devices = database.prepare("SELECT id, name, status FROM devices WHERE classroom_id = ? AND status = 'approved' ORDER BY id").all(id);
+    const teachers = database.prepare('SELECT user_id FROM grants WHERE classroom_id = ? ORDER BY user_id').all(id);
+    return {name, devices, teacherCount:teachers.length, revision:hashToken(JSON.stringify([id,name,devices,teachers]))};
   }
   router.get('/classrooms/deleted', (request, response) => {
     const user = requireRole(request, 'teacher');
@@ -38,7 +37,7 @@ export function classroomRoutes(database, hub) {
   router.get('/classrooms/:id/impact', (request, response) => {
     const classroom = owned(request);
     if (classroom.status === 'deleted') throw new HttpError(409, '班级已删除');
-    response.json({ name: classroom.name, ...impact(classroom.id) });
+    response.json(impact(classroom));
   });
   router.post('/classrooms/:id/unbind-device', (request,response) => {
     const classroom=owned(request), {deviceId}=request.body;
@@ -56,22 +55,15 @@ export function classroomRoutes(database, hub) {
     const classroom = owned(request);
     if (classroom.status === 'deleted') throw new HttpError(409, '班级已删除，请先恢复');
     const { camera, microphone, allowCalls } = request.body;
-    const changes = [camera, microphone].filter(value => value !== undefined);
-    if ((!changes.length && allowCalls === undefined) || !changes.every(value => value === null || typeof value === 'boolean') ||
+    const sources = [camera, microphone].filter(value => value !== undefined);
+    if ((!sources.length && allowCalls === undefined) || sources.some(value => typeof value !== 'boolean') ||
         (allowCalls !== undefined && typeof allowCalls !== 'boolean')) {
       throw new HttpError(400, '无效媒体共享设置');
     }
-    const setting = (value, previous) => value === undefined ? previous : value === null ? null : Number(value);
-    const shareCamera = setting(camera, classroom.share_camera);
-    const shareMicrophone = setting(microphone, classroom.share_microphone);
-    const calls = setting(allowCalls, classroom.allow_calls);
-    if (shareCamera !== classroom.share_camera || shareMicrophone !== classroom.share_microphone || calls !== classroom.allow_calls) {
-      database.prepare('UPDATE classrooms SET share_camera = ?, share_microphone = ?, allow_calls = ? WHERE id = ?').run(shareCamera, shareMicrophone, calls, classroom.id);
-      hub.updateClassroomMedia(classroom.id, {
-        camera: shareCamera !== 1 && shareCamera !== classroom.share_camera,
-        microphone: shareMicrophone !== 1 && shareMicrophone !== classroom.share_microphone,
-        calls: calls === 0 && calls !== classroom.allow_calls,
-      });
+    if (sources.includes(false)) throw new HttpError(409, '摄像头和麦克风共享由一体机部署授权及 Windows 设备权限决定');
+    if (allowCalls !== undefined && Number(allowCalls) !== classroom.allow_calls) {
+      database.prepare('UPDATE classrooms SET allow_calls = ? WHERE id = ?').run(Number(allowCalls), classroom.id);
+      if (!allowCalls) hub.disableClassroomCalls(classroom.id);
     }
     response.json({ ok: true });
   });
@@ -87,8 +79,12 @@ export function classroomRoutes(database, hub) {
     } else if (action === 'rename') {
       database.prepare('UPDATE classrooms SET name = ? WHERE id = ?').run(text(request.body.name, '班级名称', 1, 60), classroom.id);
     } else {
-      if (request.body.confirmName !== classroom.name) throw new HttpError(409, '请输入正确的班级名称确认删除');
       const deviceIds = transaction(database, () => {
+        const current = owned(request);
+        if (current.status !== 'active' || request.body.revision !== impact(current).revision) {
+          throw new HttpError(409, '班级名称、设备或老师授权已变化，请重新核对并输入班级名称。', 'classroom-impact-changed');
+        }
+        if (request.body.confirmName !== current.name) throw new HttpError(409, '请输入正确的班级名称确认删除');
         database.prepare("UPDATE classrooms SET status = 'deleted', deleted_at = ?, deleted_name = name, name = ? WHERE id = ?").run(Date.now(), `__deleted__${classroom.id}`, classroom.id);
         return clearClassroomAccess(database,classroom.id);
       });

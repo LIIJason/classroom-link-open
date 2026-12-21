@@ -20,6 +20,7 @@ function consumeInstallationConsent(directory, settings, persist) {
   if (freshInstall) {
     updated.encryptedToken = null;
     delete updated.pairing;
+    delete updated.pairingConfirmPending;
   }
   if(agreement){updated.installationAgreementVersion=1;updated.installationAgreementAcceptedAt=Date.now();}
   persist(updated, { resetBinding: freshInstall });

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import { chromium } from 'playwright';
 import { setup } from './helpers.js';
 
@@ -53,10 +54,17 @@ test('后台的支持与交流沿用工作区布局，在同一网页内切换',
     assert.equal(await page.evaluate(() => performance.timeOrigin),startingTimeOrigin);
     await page.getByRole('link',{name:'查看图解使用指南'}).click();
     assert.equal(new URL(page.url()).hash,'#guide');
-    const chapter = account === platform ? '第一次使用，从哪里开始' : '老师怎么用';
-    await page.getByRole('heading',{name:chapter,exact:true}).waitFor();
-    await page.getByRole('link',{name:'常见问题',exact:true}).click();
-    await page.getByRole('heading',{name:'常见问题',exact:true}).waitFor();
+    if (account === platform) {
+      const bundled=existsSync(new URL('../server/platform-guide/index.html',import.meta.url));
+      const missing=page.getByText('当前部署尚未配置平台管理指南。');
+      await (bundled ? page.locator('.guide-chapters #accounts h2') : missing).waitFor();
+      await page.locator('.guide-roles a[href="#guide/diagnostics"]').click();
+      await (bundled ? page.locator('.guide-chapters #diagnostics h2') : missing).waitFor();
+    } else {
+      await page.getByRole('heading',{name:'老师怎么用',exact:true}).waitFor();
+      await page.getByRole('link',{name:'常见问题',exact:true}).click();
+      await page.getByRole('heading',{name:'常见问题',exact:true}).waitFor();
+    }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
     assert.equal(await page.evaluate(() => performance.timeOrigin),startingTimeOrigin);
     await page.goBack();

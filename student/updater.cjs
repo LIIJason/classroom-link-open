@@ -5,9 +5,15 @@ const {createReadStream}=require('node:fs');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
 const {setTimeout:delay}=require('node:timers/promises');
-async function saveAttempt(config,status,error) {
+function isStorageError(error) {
+  return ['ENOSPC','EDQUOT','EROFS','EIO','EFBIG'].includes(error.code) ||
+    (['EACCES','EPERM','EBUSY','ENOENT','ENOTDIR'].includes(error.code) &&
+      ['mkdir','open','write','rename','statfs','unlink','read','close'].includes(error.syscall));
+}
+async function saveAttempt(config,status,error,installingAt) {
   const {nonce,version,previousVersion,resultPath}=config;
   const result={nonce,status,error,version,previousVersion,at:Date.now()};
+  if (installingAt) result.installingAt=installingAt;
   const temp=resultPath+'.'+nonce;
   await fs.writeFile(temp,JSON.stringify(result),{mode:0o600});
   await fs.rename(temp,resultPath);
@@ -29,6 +35,10 @@ function updateWindow(settings,now=Date.now()) {
   return settings.startHour<settings.endHour?hour>=settings.startHour&&hour<settings.endHour:hour>=settings.startHour||hour<settings.endHour;
 }
 async function fileHash(file){const hash=createHash('sha256');for await(const chunk of createReadStream(file))hash.update(chunk);return hash.digest('hex');}
+// The server caps each stream at 1 MiB/s. Budget for 256 KiB/s plus connection time.
+function downloadTimeoutMs(bytes) {
+  return Math.max(180000,60000+Math.ceil(bytes/(256*1024))*1000);
+}
 async function downloadRelease(origin,envelope,directory,options={}) {
   const release=verifyRelease(envelope,options.publicKey),base=new URL(origin);
   if(base.protocol!=='https:'&&!(options.allowLocal&&base.protocol==='http:'&&['127.0.0.1','localhost'].includes(base.hostname)))throw new Error('network');
@@ -37,15 +47,40 @@ async function downloadRelease(origin,envelope,directory,options={}) {
   try {const stored=await fs.stat(target);if(stored.size===release.bytes&&await fileHash(target)===release.sha256)return target;}catch{}
   const space=await fs.statfs(directory);if(space.bavail*space.bsize<release.bytes*3+500*1024**2)throw new Error('disk');
   const partial=target+'.pending';
+  const controller=new AbortController();
+  const abort=()=>controller.abort();
+  const deadline=setTimeout(abort,downloadTimeoutMs(release.bytes));
+  const idleMs=45000;
+  let idle=setTimeout(abort,idleMs);
   try {
-    const response=await (options.fetch??fetch)(new URL(`/api/downloads/${release.version}`,base),{redirect:'error',signal:AbortSignal.timeout(180000)});
+    const response=await (options.fetch??fetch)(new URL(`/api/downloads/${release.version}`,base),{redirect:'error',signal:controller.signal});
     if(!response.ok||!response.body)throw new Error('network');
     const length=response.headers.get('content-length');if(length&&Number(length)!==release.bytes)throw new Error('hash');
     const handle=await fs.open(partial,'w',0o600),digest=createHash('sha256');let bytes=0;
-    try {for await(const raw of response.body){const chunk=Buffer.from(raw);bytes+=chunk.length;if(bytes>release.bytes)throw new Error('hash');digest.update(chunk);await handle.writeFile(chunk);}}finally{await handle.close();}
+    try {
+      for await(const raw of response.body){
+        controller.signal.throwIfAborted();
+        if (!raw.length) continue;
+        clearTimeout(idle);
+        idle=setTimeout(abort,idleMs);
+        const chunk=Buffer.from(raw);
+        bytes+=chunk.length;
+        if(bytes>release.bytes)throw new Error('hash');
+        digest.update(chunk);
+        await handle.writeFile(chunk);
+      }
+    } finally {await handle.close();}
+    controller.signal.throwIfAborted();
     if(bytes!==release.bytes||digest.digest('hex')!==release.sha256)throw new Error('hash');
     await fs.rename(partial,target);return target;
-  }catch(error){await fs.rm(partial,{force:true});throw error;}
+  }catch(error){
+    controller.abort();
+    await fs.rm(partial,{force:true});
+    throw error;
+  }finally{
+    clearTimeout(idle);
+    clearTimeout(deadline);
+  }
 }
 function verifyUpdatePlan(policy,currentVersion,publicKey){
   let release,previous;
@@ -56,36 +91,42 @@ function verifyUpdatePlan(policy,currentVersion,publicKey){
   if(previous.version!==currentVersion)throw new Error('rollback');
   return {release,previous,nextThumbprint:release.publisher.verified?release.publisher.thumbprint:null,oldThumbprint:previous.publisher.verified?previous.publisher.thumbprint:null};
 }
-function createUpdater({app,origin,userData,request,busy,report,publicKey,notifyAvailable,reportInstalling,reportDownloaded}) {
+function createUpdater({app,origin,userData,request,busy,report,publicKey,reportInstalling,reportDownloaded}) {
   let running=false,lastCheck=0,available=null;
   const directory=path.join(userData,'updates'),resultPath=path.join(directory,'result.json');
-  let result;
+  let result,acknowledgedAttempt;
   try{result=JSON.parse(require('node:fs').readFileSync(resultPath,'utf8'));}catch{}
   const status=(updateStatus,updateError='none',updateVersion=available?.version??null)=>report({updateStatus,updateError,updateVersion});
+  // Keep the on-disk proof until a heartbeat carrying this exact attempt succeeds.
+  // After a restart, replaying an already processed heartbeat is safe.
+  const needsReconciliation=()=>['requesting','deferred'].includes(result?.status) &&
+    result.nonce!==acknowledgedAttempt;
+  function acknowledgeHeartbeat(attempt){
+    if(!attempt || !needsReconciliation() || attempt.version!==result.version || attempt.attemptId!==result.nonce)return;
+    acknowledgedAttempt=result.nonce;
+    report({deferredInstall:null});
+  }
   const publishResult=()=>{
+    if(needsReconciliation()){
+      report({deferredInstall:{version:result.version,attemptId:result.nonce,installingAt:result.installingAt}});
+      return;
+    }
     if(!['updated','rolled-back','failed'].includes(result?.status))return;
     const {status,error,version,previousVersion,at}=result;
     report({updateResult:{status,error,version,previousVersion,at}});
   };
   publishResult();
-  async function remind(release){
-    if(!notifyAvailable||busy())return;
-    const platform=createHash('sha256').update(origin()).digest('hex').slice(0,16);
-    const marker=path.join(directory,`notice-${platform}-${release.version}`);
-    try{
-      await fs.mkdir(directory,{recursive:true});
-      await fs.writeFile(marker,'',{flag:'wx',mode:0o600});
-      try{notifyAvailable(release.version);}catch{await fs.rm(marker,{force:true});}
-    }catch{/* A missing notification must not prevent updating. */}
-  }
   if(['updated','rolled-back','failed'].includes(result?.status))status(result.status,result.error??'none');
   async function check(manual=false) {
+    if(needsReconciliation())return {waiting:true};
     const interval=result?.status==='installing'?15000:10*60000;
     if(running||!manual&&Date.now()-lastCheck<interval)return;
     running=true;lastCheck=Date.now();
     try {
       try {result=JSON.parse(await fs.readFile(resultPath,'utf8'));}
-      catch(error){if(error.code!=='ENOENT')throw new Error('installer');}
+      catch(error){
+        if(error.code!=='ENOENT')throw isStorageError(error)?error:new Error('installer');
+      }
       // A restart or rollback may race the helper. Never launch another update
       // while it is working, or retry an interrupted target after a power loss.
       if(result?.status==='installing'){
@@ -93,6 +134,7 @@ function createUpdater({app,origin,userData,request,busy,report,publicKey,notify
         result={...result,status:'failed',error:'installer'};
       }
       publishResult();
+      if(needsReconciliation())return {waiting:true};
       status('checking');
       const policy=await request(`/devices/update?version=${encodeURIComponent(app.getVersion())}`);
       if(!policy.target){available=null;status('idle');return {available:false};}
@@ -101,7 +143,6 @@ function createUpdater({app,origin,userData,request,busy,report,publicKey,notify
       if(compareVersions(release.version,app.getVersion())<=0){status(result?.status==='updated'&&result.version===app.getVersion()?'updated':'idle');return {available:false};}
       available=release;status('available');
       if(!app.isPackaged||process.platform!=='win32'){return {available:true,version:release.version,installSupported:false};}
-      await remind(release);
       if(!policy.settings.automatic||!updateWindow(policy.settings)||busy())return {available:true,version:release.version,waiting:true};
       // The pinned offline release key authenticates both installers, including those without Authenticode.
       const {previous,nextThumbprint,oldThumbprint}=verifyUpdatePlan(policy,app.getVersion(),publicKey);
@@ -128,30 +169,51 @@ function createUpdater({app,origin,userData,request,busy,report,publicKey,notify
         const powershell=path.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
         helper=spawn(powershell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',runnerPath,'-Configuration',configPath,'-Launch'],{cwd:directory,stdio:'ignore',windowsHide:true});
         await waitForRunner(helper,config);
-        try{await reportInstalling(release.version);}catch(error){
+        let attempt;
+        // Only an 'installing' file authorizes the runner. If the response is
+        // lost or the app exits here, reconcile this exact request on heartbeat.
+        result=await saveAttempt(config,'requesting','none');
+        try{attempt=await reportInstalling(release.version,id);}catch(error){
+          publishResult();
           if(error.status===409){status('ready','busy');return {available:true,waiting:true};}
-          status('failed','network');return {error:'network'};
+          status('ready','network');return {error:'network'};
         }
-        if(busy()||!updateWindow(latestPolicy.settings)){status('ready','busy');return {available:true,waiting:true};}
+        if(busy()||!updateWindow(latestPolicy.settings)){
+          // Persist the server attempt so a later heartbeat can undo only this start, even after restart.
+          result=await saveAttempt(config,'deferred','busy',attempt?.installingAt);
+          publishResult();
+          status('ready','busy');
+          return {available:true,waiting:true};
+        }
         result=await saveAttempt(config,'installing','none');
         if(helper.exitCode!==null||helper.signalCode!==null)throw new Error('installer');
         committed=true;
         status('installing');
         helper.unref();app.quit();
         return {installing:true};
-      }catch{
-        result=await saveAttempt(config,'failed','installer');
-        publishResult();
-        throw new Error('installer');
+      }catch(error){
+        const failure=isStorageError(error)?'disk':'installer';
+        try {
+          result=await saveAttempt(config,'failed',failure);
+        } finally {
+          // If both writes failed, the last durable state is still requesting.
+          publishResult();
+        }
+        throw new Error(failure);
       }finally{
         if(!committed){
           helper?.kill();
           for(const file of [config.ready,configPath,runnerPath])await fs.rm(file,{force:true}).catch(()=>{});
         }
       }
-    }catch(error){const code=['network','signature','hash','disk','busy','installer','startup','rollback','unsupported'].includes(error.message)?error.message:'network';status('failed',code);return {error:code};}
+    }catch(error){
+      const known=['network','signature','hash','disk','busy','installer','startup','rollback','unsupported'];
+      const code=isStorageError(error)?'disk':known.includes(error.message)?error.message:'network';
+      status('failed',code);
+      return {error:code};
+    }
     finally{running=false;}
   }
-  return {check,state:()=>({available:available?.version??null})};
+  return {check,acknowledgeHeartbeat,state:()=>({available:available?.version??null})};
 }
-module.exports={downloadRelease,updateWindow,createUpdater,fileHash,verifyUpdatePlan};
+module.exports={downloadRelease,downloadTimeoutMs,updateWindow,createUpdater,fileHash,verifyUpdatePlan};

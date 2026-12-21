@@ -11,3 +11,14 @@ scripts/*
 .scratch
 docs
 *.log
+.env.*
+.codex-attachments
+AGENTS.md
+AGENTS.override.md
+server/platform-guide
+deploy/nas-backup/config
+deploy/nas-backup/backups
+**/*.pfx
+**/*.p12
+**/*.key
+**/*.pem

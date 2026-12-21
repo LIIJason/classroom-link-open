@@ -1,4 +1,4 @@
-import { assertFirstEditionDatabase } from '../server/database.js';
+import { transaction, upgradeFirstEditionDatabase } from '../server/database.js';
 import { DatabaseSync } from 'node:sqlite';
 import { copyFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
@@ -22,9 +22,10 @@ export async function restoreDatabase(backupDirectory, destination) {
     for await (const chunk of createReadStream(target)) hash.update(chunk);
     if (hash.digest('hex') !== manifest.sha256) throw new Error('备份 SHA-256 校验失败');
 
-    const database = new DatabaseSync(target, { readOnly: true });
+    const database = new DatabaseSync(target);
     try {
-      assertFirstEditionDatabase(database);
+      database.exec('PRAGMA foreign_keys=ON');
+      transaction(database, () => upgradeFirstEditionDatabase(database));
       if (database.prepare('PRAGMA integrity_check').get().integrity_check !== 'ok'
         || database.prepare('PRAGMA foreign_key_check').all().length) {
         throw new Error('数据库完整性检查失败');

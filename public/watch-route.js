@@ -16,3 +16,21 @@ export function selectedRoute(stats) {
   }
   return complete?'direct':'unknown';
 }
+
+// Hidden addresses, mDNS and ambiguous/mixed paths stay unknown.
+export function directFamily(stats) {
+  const entries = [...stats.values()];
+  let pairs = entries.filter(s=>s.type==='transport' && s.dtlsState!=='closed').map(t=>stats.get(t.selectedCandidatePairId));
+  if (!pairs.some(Boolean)) pairs = entries.filter(s=>s.type==='candidate-pair' && s.selected===true);
+  const versions = new Set();
+  for (const pair of pairs) {
+    if (pair?.state !== 'succeeded') return;
+    for (const id of [pair.localCandidateId,pair.remoteCandidateId]) {
+      const address = stats.get(id)?.address;
+      if (!address) continue;
+      if (address.includes(':')) versions.add(6);
+      else if (/^\d+\.\d+\.\d+\.\d+$/.test(address)) versions.add(4);
+    }
+  }
+  if (versions.size === 1) return [...versions][0];
+}

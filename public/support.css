@@ -46,14 +46,14 @@
   justify-content: space-between;
   gap: 16px 24px;
   padding: clamp(18px, 3vw, 36px);
-  background: linear-gradient(112deg, #123b35, #216455);
+  background: linear-gradient(112deg, #13223d, #24528b);
   color: #fff;
 }
 .support-welcome h2, .support-report h2 { margin: 0 0 8px; }
 .support-welcome p {
   margin: 0;
   max-width: 44em;
-  color: #e2f4ec;
+  color: #edf5ff;
 }
 .support-welcome .button { text-decoration: none; }
 .support-report { padding: clamp(17px, 2.5vw, 25px); }
@@ -65,7 +65,7 @@
   margin: 12px 0 0;
 }
 .support-report dl > div {
-  background: #f4f8f6;
+  background: var(--fog, #f4f5f7);
   border-radius: 10px;
   padding: 11px 13px;
 }

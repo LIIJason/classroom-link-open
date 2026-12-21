@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { esc } from './layout.js';
+import { removeClosedDialog, updateRows } from './workspace-motion.js';
 
 export async function mountTeacherAccounts(shell, notify, isCurrent) {
   shell('老师账号', '查询老师账号，封禁或恢复登录。', `<section class="paper account-list">
@@ -23,6 +24,7 @@ export async function mountTeacherAccounts(shell, notify, isCurrent) {
   async function load() {
     const request = ++sequence;
     status.textContent = '正在读取老师账号…';
+    list.setAttribute('aria-busy','true');
     status.hidden = false;
     try {
       const result = await api('/platform/teachers/search',{...search,page});
@@ -33,14 +35,16 @@ export async function mountTeacherAccounts(shell, notify, isCurrent) {
       next.disabled = !result.hasNext;
       number.textContent = `第 ${page} 页`;
       pager.hidden = !result.hasNext && page===1;
-      list.innerHTML = teachers.map(teacher => `<article class="account-row">
+      updateRows(list,teachers.map(teacher => `<article class="account-row">
         <div><strong>${esc(teacher.username ?? teacher.email ?? '邮箱账号')}</strong>
           ${teacher.username && teacher.email ? `<small>${esc(teacher.email)}</small>` : ''}</div>
         <span class="status ${teacher.active ? 'online' : 'blocked'}">${teacher.active ? '正常' : '已封禁'}</span>
         <button type="button" class="${teacher.active ? 'danger' : 'secondary'}" data-teacher="${esc(teacher.id)}">${teacher.active ? '封禁账号' : '解除封禁'}</button>
-      </article>`).join('') || '<div class="empty">暂无匹配账号</div>';
+      </article>`).join('') || '<div class="empty">暂无匹配账号</div>',row=>row.querySelector('button')?.dataset.teacher);
     } catch (error) {
       if (isCurrent() && request===sequence) status.textContent = error.message;
+    } finally {
+      if (request===sequence) list.removeAttribute('aria-busy');
     }
   }
   form.onsubmit = event => {
@@ -112,7 +116,7 @@ export async function mountTeacherAccounts(shell, notify, isCurrent) {
       };
       input.oninput=()=>{submit.disabled=submitting || !confirmed(selected());};
     }
-    dialog.onclose = () => dialog.remove();
+    dialog.onclose = removeClosedDialog;
     dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
     editor.onsubmit = async event => {
       event.preventDefault();

@@ -1,7 +1,7 @@
 import protocol from '../student/protocol.cjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {generateKeyPairSync,sign,createHash} from 'node:crypto';
+import {generateKeyPairSync,sign,createHash,randomUUID} from 'node:crypto';
 import {mkdtemp,writeFile,rm,readFile,mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -10,7 +10,7 @@ import {setup} from './helpers.js';
 import {releaseProgress,readyForPilot} from '../server/release-progress.js';
 import {sanitizeReport} from '../server/diagnostics.js';
 const {verifyRelease}=createRequire(import.meta.url)('../student/release-trust.cjs');
-const {downloadRelease,updateWindow,verifyUpdatePlan,createUpdater}=createRequire(import.meta.url)('../student/updater.cjs');
+const {downloadRelease,downloadTimeoutMs,updateWindow,verifyUpdatePlan,createUpdater}=createRequire(import.meta.url)('../student/updater.cjs');
 const report={version:'0.4.0',os:'Windows 10',arch:'x64',microphoneAllowed:true,cameraAllowed:false,lastError:'device-busy',cameraCount:2,microphoneCount:1,cpuPercent:12.3,memoryFreeMB:2048,uptimeSeconds:50,updateStatus:'idle'};
 
 test('网络自检只保留状态和检查时间，忽略未知状态', () => {
@@ -30,8 +30,10 @@ test('诊断只存白名单、禁止普通老师导出，上报与班级更新�
   assert.equal((await platform('/diagnostics')).body.devices[0].diagnostics,null);
   const post=body=>fetch(origin+'/api/devices/heartbeat',{method:'POST',headers:{Authorization:`Bearer ${device.token}`,'Content-Type':'application/json','X-Classroom-Request':'1'},body:JSON.stringify(body)});
   assert.equal((await post({...report,cameraCount:100})).status,400);
+  assert.equal((await post({...report,lastError:'unknown-error'})).status,400);
+  assert.equal(sanitizeReport({...report,lastError:'journal-write'}).lastError,'journal-write');
   const network = {ipv6:'default-route-ignored',checkedAt:Date.now()};
-  assert.equal((await post({...report,password:'never-store',cameraNames:['private-camera'],ip:'10.0.0.1',network:{...network,ip:'10.0.0.1'}})).status,200);
+  assert.equal((await post({...report,lastError:'voice-cleanup',password:'never-store',cameraNames:['private-camera'],ip:'10.0.0.1',network:{...network,ip:'10.0.0.1'}})).status,200);
   assert.equal((await post(report)).status,429);
   const data=(await platform('/diagnostics')).body.devices[0];assert.equal(data.diagnostics.version,'0.4.0');
   assert.equal(data.ownerAccount,'diagnostic-admin');
@@ -45,6 +47,7 @@ test('诊断只存白名单、禁止普通老师导出，上报与班级更新�
   assert.equal((await platform('/diagnostics')).body.devices.length,1);
   const exported=await platform(`/diagnostics/${device.id}/export`);
   assert.equal(exported.status,200);
+  assert.equal(exported.body.diagnostics.lastError,'voice-cleanup');
   assert.deepEqual(exported.body.diagnostics.network,network);
   assert.equal(Object.hasOwn(exported.body.device,'ownerAccount'),false);
   assert.equal(Object.hasOwn(exported.body.device,'ownerEmail'),false);
@@ -97,7 +100,7 @@ test('试点仅单台、仅稳定的指定旧版，下载与安装按设备确�
   const keys=generateKeyPairSync('ed25519'),publicKey=keys.publicKey.export({type:'spki',format:'der'}).toString('base64');
   const base='0.4.10',v='0.4.11';
   await fixture(directory,base,keys);await fixture(directory,v,keys,false,{pilotFromVersion:base});
-  const {platform,teacher,pairDevice,client,origin}=await setup(t,{releaseDirectory:directory,releasePublicKey:publicKey});
+  const {platform,teacher,pairDevice,client,origin,application}=await setup(t,{releaseDirectory:directory,releasePublicKey:publicKey});
   const admin=await teacher('pilot-school');
   const device=await pairDevice(admin,{name:'试点班',deviceName:'测试'});
   const route='/platform/releases/'+v,policy=async version=>(await fetch(origin+'/api/devices/update?version='+version,{headers:{Authorization:'Bearer '+device.token}})).json();
@@ -116,6 +119,7 @@ test('试点仅单台、仅稳定的指定旧版，下载与安装按设备确�
   const outside={startHour:(hour+2)%24,endHour:(hour+3)%24};
   assert.equal((await platform(route+'/rollout',{...target,...outside})).status,200);
   const ready=version=>({...report,version,uptimeSeconds:300,startup:{status:'ready',stage:'ready',version,at:Date.now()}});
+  const earlyId=randomUUID();
   assert.equal((await post('heartbeat',ready(base))).status,200);
   assert.equal((await policy('0.4.8')).target,null);
   const offered=await policy(base);
@@ -125,14 +129,98 @@ test('试点仅单台、仅稳定的指定旧版，下载与安装按设备确�
   assert.equal((await progress()).status,'ready');
   assert.equal((await post('update-installing',{version:v})).status,409);
   assert.equal((await platform(route+'/rollout',{...target,startHour:hour,endHour:(hour+2)%24})).status,200);
-  assert.equal((await post('update-installing',{version:v})).status,200);
+  await new Promise(resolve=>setTimeout(resolve,5100));
+  const pendingPolicy={microphoneAllowed:null,cameraAllowed:null};
+  assert.throws(()=>sanitizeReport({...report,cameraAllowed:null}),/无效设备状态/);
+  assert.equal((await post('heartbeat',{...ready(base),...pendingPolicy,deferredInstall:{version:v,attemptId:earlyId}})).status,200);
+  assert.equal((await post('update-installing',{version:v,attemptId:earlyId})).status,409);
+  assert.equal((await progress()).installingAt,null);
+  const attempt=await (await post('update-installing',{version:v})).json();
+  assert.ok(attempt.installingAt);
+  const unready=await progress();
+  assert.equal(unready.priorMicrophone,null);
+  assert.equal(unready.priorCamera,null);
+  const deferredInstall={version:v,installingAt:attempt.installingAt};
+  await new Promise(resolve=>setTimeout(resolve,5100));
+  assert.equal((await post('heartbeat',{...ready(base),updateStatus:'available',updateVersion:v,deferredInstall})).status,200);
+  const deferred=await progress();
+  assert.equal(deferred.installingAt,null);
+  assert.equal(deferred.status,'ready');
+  const attemptId=randomUUID();
+  // Drop the response after the route has committed installation start.
+  application.server.prependOnceListener('request',(_request,response)=>{
+    response.end=()=>response.destroy();
+  });
+  await assert.rejects(post('update-installing',{version:v,attemptId}),/fetch failed/);
+  assert.equal((await progress()).status,'installing');
+  const lost={version:v,attemptId};
+  const updates=join(directory,'updates');
+  await mkdir(updates);
+  await writeFile(join(updates,'result.json'),JSON.stringify({status:'requesting',version:v,nonce:attemptId}));
+  let pending,checks=0;
+  const restart=()=>createUpdater({
+    userData:directory,app:{getVersion:()=>base},
+    report:value=>{if('deferredInstall' in value)pending=value.deferredInstall;},
+    request:async()=>{checks++;return {target:null};},
+  });
+  const heartbeat=async updater=>{
+    const snapshot={...ready(base),updateStatus:'available',updateVersion:v,deferredInstall:pending};
+    const response=await post('heartbeat',snapshot);
+    if(response.ok && (await response.json()).ok)updater.acknowledgeHeartbeat(snapshot.deferredInstall);
+    return response.status;
+  };
+  const first=restart();
+  assert.equal(await heartbeat(first),429);
+  assert.equal((await first.check(true)).waiting,true);
+  assert.equal(checks,0);
+  const retry=restart();
+  assert.equal(pending.attemptId,attemptId);
+  await new Promise(resolve=>setTimeout(resolve,5100));
+  assert.equal(await heartbeat(retry),200);
+  assert.equal(pending,null);
+  assert.equal((await retry.check()).available,false);
+  assert.equal(checks,1);
+  assert.equal((await post('update-installing',{version:v,attemptId})).status,409);
+  assert.equal((await progress()).installingAt,null);
+  assert.equal((await progress()).status,'ready');
+  assert.equal((await post('update-installing',{version:v,attemptId:randomUUID()})).status,200);
   const row=await progress();
   assert.ok(row.installingAt>=row.downloadedAt);assert.equal(row.status,'installing');
   await new Promise(resolve=>setTimeout(resolve,5100));
+  assert.equal((await post('heartbeat',{...ready(v),...pendingPolicy,deferredInstall:{...lost,installingAt:row.installingAt}})).status,200);
+  assert.equal((await progress()).permissionsMatch,null);
+  await new Promise(resolve=>setTimeout(resolve,5100));
   assert.equal((await post('heartbeat',ready(v))).status,200);
   const final=await progress();
+  assert.equal(final.installingAt,row.installingAt);
   assert.ok(final.confirmedAt>=row.installingAt);assert.equal(final.permissionsMatch,true);
   assert.equal(final.status,'reported'); // No WebSocket in this test.
+});
+
+test('下载总时限覆盖限速下的大包，停滞时中止并清除临时文件',async t=>{
+  const throttledMs=256*1024/64*63; // 64 KiB chunks, 63 ms each.
+  assert.ok(downloadTimeoutMs(256*1024**2)>throttledMs);
+  assert.ok(downloadTimeoutMs(200*1024**2)>downloadTimeoutMs(1024));
+  const directory=await mkdtemp(join(tmpdir(),'classroom-stall-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const keys=generateKeyPairSync('ed25519'),publicKey=keys.publicKey.export({type:'spki',format:'der'}).toString('base64');
+  const next=await fixture(directory,'1.0.0',keys);
+  const cache=join(directory,'cache');
+  t.mock.timers.enable({apis:['setTimeout']});
+  const fetch=async(url,{signal})=>({
+    ok:true,headers:new Headers(),
+    body:(async function*(){
+      t.mock.timers.tick(40000);
+      yield next.bytes.subarray(0,512);
+      t.mock.timers.tick(40000);
+      assert.equal(signal.aborted,false);
+      t.mock.timers.tick(5001);
+      assert.equal(signal.aborted,true);
+      signal.throwIfAborted();
+    })(),
+  });
+  await assert.rejects(downloadRelease('https://example.test',next.envelope,cache,{publicKey,fetch}),{name:'AbortError'});
+  await assert.rejects(readFile(join(cache,next.release.filename+'.pending')),{code:'ENOENT'});
 });
 
 async function fixture(directory,version,keys,verified=false,extra={}){
@@ -206,18 +294,20 @@ test('客户端无证书更新仍等待平台推送、空闲和时段，拒绝�
   const settings={automatic:1,startHour:hour,endHour:(hour+1)%24};
   const policy={target:next.envelope,current:current.envelope,settings};
   let busy=true,activePolicy=policy,quits=0;
-  const notices=[];
-  const updater=createUpdater({app:{isPackaged:true,getVersion:()=> '0.4.2',quit:()=>quits++},origin:()=> 'https://invalid.example',userData:directory,request:async()=>activePolicy,busy:()=>busy,report:()=>{},publicKey,notifyAvailable:version=>notices.push(version)});
+  const notices=[],reports=[];
+  const updater=createUpdater({app:{isPackaged:true,getVersion:()=> '0.4.2',quit:()=>quits++},origin:()=> 'https://invalid.example',userData:directory,request:async()=>activePolicy,busy:()=>busy,report:value=>reports.push(value),publicKey,notifyAvailable:version=>notices.push(version)});
   assert.equal((await updater.check(true)).waiting,true);
   assert.deepEqual(notices,[]);
   busy=false;activePolicy={...policy,settings:{...settings,automatic:0}};assert.equal((await updater.check(true)).waiting,true);
+  assert.equal(reports.at(-1).updateStatus,'available');
+  assert.equal(reports.at(-1).updateVersion,'0.4.3');
   activePolicy={...policy,settings:{...settings,startHour:(hour+1)%24,endHour:(hour+2)%24}};assert.equal((await updater.check(true)).waiting,true);
   activePolicy={...policy,target:{...next.envelope,signature:'AAAA'}};assert.equal((await updater.check(true)).error,'signature');
   activePolicy={...policy,current:null};assert.equal((await updater.check(true)).error,'rollback');
   activePolicy={...policy,target:null};assert.equal((await updater.check(true)).available,false);
   await mkdir(join(directory,'updates'),{recursive:true});await writeFile(join(directory,'updates','result.json'),JSON.stringify({status:'rolled-back',version:'0.4.3',error:'startup'}));
   activePolicy=policy;assert.equal((await updater.check(true)).available,false);assert.equal(quits,0);
-  assert.deepEqual(notices,['0.4.3']);
+  assert.deepEqual(notices,[]);
 });
 
 test('首版自动更新支持按设备试点与进度查询',async t=>{

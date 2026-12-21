@@ -11,7 +11,8 @@ test('超过30天的删除班级不可恢复', async (t) => {
   const admin = await teacher('migration-owner');
   const device=await pairDevice(admin,{name:'过期班级'});
   const classroom={id:device.classroomId};
-  await admin(`/classrooms/${classroom.id}/manage`, { action: 'delete',confirmName:'过期班级' });
+  const {revision}=(await admin(`/classrooms/${classroom.id}/impact`)).body;
+  assert.equal((await admin(`/classrooms/${classroom.id}/manage`, { action: 'delete',confirmName:'过期班级',revision })).status,200);
   application.database.prepare('UPDATE classrooms SET deleted_at = ? WHERE id = ?').run(Date.now() - 31 * 24 * 60 * 60 * 1000, classroom.id);
   assert.equal((await admin('/classrooms/deleted')).body.classrooms.length, 0);
   assert.equal((await admin(`/classrooms/${classroom.id}/manage`, { action: 'restore' })).status, 409);
@@ -24,8 +25,12 @@ test('解绑终止观看和通话、保留班级授权，删除并恢复后需�
   const classroom={id:device.classroomId};
   const membership='/classroom-memberships/'+classroom.id;
   const classroomPath='/classrooms/'+classroom.id;
+  const beforeJoin=(await admin(classroomPath+'/impact')).body;
   assert.equal((await joinClassroom(teacher,await createClassroomInvitation(admin,membership))).status,200);
   assert.equal((await admin(membership+'/join-decision',{userId:teacher.userId,decision:'approved'})).status,200);
+  const stale=await admin(classroomPath+'/manage',{action:'delete',confirmName:beforeJoin.name,revision:beforeJoin.revision});
+  assert.equal(stale.status,409);
+  assert.equal(stale.body.code,'classroom-impact-changed');
   const hardware = new WebSocket(origin.replace('http:', 'ws:') + '/socket', { headers: { Authorization: `Bearer ${device.token}` } });
   t.after(() => hardware.terminate());
   await once(hardware, 'open');
@@ -63,8 +68,9 @@ test('解绑终止观看和通话、保留班级授权，删除并恢复后需�
   const ended = waitMessage(viewer, 'watch-end');
   const callEnded = waitMessage(viewer, 'call-end');
   const disconnected = once(hardware, 'close');
+  const revoked = waitMessage(hardware,'binding-invalidated');
   assert.equal((await admin(classroomPath+'/unbind-device',{deviceId:device.id})).status,200);
-  const [,callClose,[closeCode]]=await Promise.all([ended,callEnded,disconnected]);
+  const [,callClose,[closeCode]]=await Promise.all([ended,callEnded,disconnected,revoked]);
   assert.equal(callClose.callId,callId);
   assert.equal(closeCode,4003);
   assert.equal((await teacher('/classrooms')).body.classrooms[0].id,classroom.id);
@@ -72,7 +78,10 @@ test('解绑终止观看和通话、保留班级授权，删除并恢复后需�
   assert.equal((await admin(classroomPath+'/messages', { clientMessageId: randomUUID(), text: '测试' })).status, 409);
   const checkDevice = token => fetch(`${origin}/api/devices/me`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal((await checkDevice(device.token)).status,401);
+  const unbound=(await admin(classroomPath+'/impact')).body;
   const rebound = await pairDevice(admin,{classroomId:classroom.id});
+  assert.equal((await admin(classroomPath+'/manage',{action:'delete',confirmName:unbound.name,revision:unbound.revision})).status,409);
+  assert.equal((await checkDevice(rebound.token)).status,200);
   assert.equal(rebound.classroomId, classroom.id);
   assert.notEqual(rebound.id, device.id);
 
@@ -80,7 +89,8 @@ test('解绑终止观看和通话、保留班级授权，删除并恢复后需�
   const impact = (await admin(classroomPath+'/impact')).body;
   assert.equal(impact.teacherCount, 1);
   assert.equal(impact.devices.length, 1);
-  assert.equal((await admin(classroomPath+'/manage', { action: 'delete', confirmName: '测试一班' })).status, 200);
+  assert.equal((await admin(classroomPath+'/manage', { action: 'delete', confirmName: '测试一班' })).status, 409);
+  assert.equal((await admin(classroomPath+'/manage', { action: 'delete', confirmName: '测试一班', revision:impact.revision })).status, 200);
   assert.equal((await checkDevice(rebound.token)).status, 401);
   assert.equal((await admin('/classrooms/deleted')).body.classrooms[0].name, '测试一班');
   assert.equal((await admin(`/classrooms/${classroom.id}/manage`, { action: 'restore', name: '恢复一班' })).status, 200);
@@ -104,35 +114,23 @@ test('班主任在手机视口设置媒体、重命名、删除并恢复', async
   const page = await context.newPage();
   await page.goto(origin+'/#class-manage/'+id);
   async function openMediaSharing() {
-      await page.getByRole('button', { name: '媒体共享', exact: true }).click();
+    await page.getByRole('button', { name: '通话设置', exact: true }).click();
     return page.getByRole('dialog');
   }
   let media = await openMediaSharing();
-  for (const source of ['教室摄像头', '教室麦克风']) {
-    const select = media.getByLabel(source, { exact: true });
-    assert.deepEqual(await select.locator('option').allTextContents(), ['开', '关']);
-    assert.equal(await select.inputValue(), '1');
-  }
+  assert.equal(await media.getByRole('combobox').count(), 0);
   assert.equal(await media.getByRole('checkbox').isChecked(), true);
   await media.getByRole('checkbox').uncheck();
-  await media.getByLabel('教室麦克风', { exact: true }).selectOption('0');
-  await media.getByRole('button', { name: '保存共享设置' }).click();
+  await media.getByRole('button', { name: '保存通话设置' }).click();
   await media.waitFor({ state: 'detached' });
   await page.reload();
   media = await openMediaSharing();
   assert.equal(await media.getByRole('checkbox').isChecked(), false);
-  assert.equal(await media.getByLabel('教室摄像头', { exact: true }).inputValue(), '1');
-  assert.equal(await media.getByLabel('教室麦克风', { exact: true }).inputValue(), '0');
+  assert.equal(await media.getByRole('combobox').count(), 0);
   await media.getByRole('button', { name: '取消', exact: true }).click();
-  assert.equal((await admin(`/classrooms/${classroom.id}/media-sharing`, { camera: null })).status, 200);
-  await page.reload();
-  media = await openMediaSharing();
-  assert.equal(await media.getByLabel('教室摄像头', { exact: true }).inputValue(), '1');
-  await media.getByLabel('教室麦克风', { exact: true }).selectOption('1');
-  await media.getByRole('button', { name: '保存共享设置' }).click();
-  await media.waitFor({ state: 'detached' });
+  assert.equal((await admin(`/classrooms/${classroom.id}/media-sharing`, { camera: null })).status, 400);
   const { shareCamera, shareMicrophone } = (await admin('/classroom-memberships/'+id)).body.room;
-  assert.deepEqual([shareCamera, shareMicrophone], [null, 1]);
+  assert.deepEqual([shareCamera, shareMicrophone], [1, 1]);
   await page.reload();
   const openDevice = () => page.getByRole('link',{name:'设备与共享',exact:true}).click();
   const openSettings = () => page.getByRole('link',{name:'班级设置',exact:true}).click();
@@ -144,7 +142,7 @@ test('班主任在手机视口设置媒体、重命名、删除并恢复', async
   await page.locator('.page-heading').getByText('更名班级',{exact:true}).waitFor();
   const unbind = page.getByRole('button', { name: '解除一体机绑定', exact: true });
   const remove = page.getByRole('button', { name: '删除班级', exact: true });
-  const dialog = page.getByRole('dialog');
+  const dialog = page.locator('dialog[open]');
   async function assertFits(locator, height) {
     await locator.waitFor({state:'visible'});
     const box = await locator.boundingBox();
@@ -189,6 +187,13 @@ test('班主任在手机视口设置媒体、重命名、删除并恢复', async
   assert.equal(await confirmDelete.isDisabled(),true);
   await dialog.getByLabel('输入班级名称确认删除').fill('更名班级');
   assert.equal(await confirmDelete.isEnabled(),true);
+  await pairDevice(admin,{classroomId:id,deviceName:'替换的一体机',replace:true});
+  await confirmDelete.click();
+  await dialog.getByRole('alert').filter({hasText:/请重新核对/}).waitFor();
+  assert.equal(await confirmDelete.isDisabled(),true);
+  assert.equal(await dialog.getByLabel('输入班级名称确认删除').inputValue(),'');
+  assert.equal((await admin('/classrooms/'+id+'/impact')).body.devices[0].name,'替换的一体机');
+  await dialog.getByLabel('输入班级名称确认删除').fill('更名班级');
   await confirmDelete.click();
   await page.getByRole('dialog').waitFor({ state: 'detached' });
   await page.getByText(/可恢复至/).waitFor();

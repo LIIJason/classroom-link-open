@@ -83,7 +83,7 @@ export function createCapacityLab(database, options) {
     seat.client = client;
     const username = `${Math.floor(room.expiresAt / 1000)}:capacity-${room.id}`;
     const iceServers = [];
-    if (options.stunUrl) iceServers.push({ urls: options.stunUrl });
+    if (options.stunUrl) iceServers.push({ urls: options.stunUrl.split(',').map(url=>url.trim()).filter(Boolean) });
     if (options.turnSecret && options.turnUrls?.length) iceServers.push({ urls: options.turnUrls, username, credential: createHmac('sha1', options.turnSecret).update(username).digest('base64') });
     response.json({ role, expiresAt: room.expiresAt, serverTime: Date.now(), iceServers });
   });

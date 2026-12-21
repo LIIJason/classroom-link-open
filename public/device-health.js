@@ -2,11 +2,11 @@ import {$,formatTime,tabs,paginate,autoRefresh} from './layout.js';
 import {routeNames} from './watch-route.js';
 import {api} from './api.js';
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const errors={'none':'无已记录错误','permission-denied':'采集权限被拒绝','device-missing':'未找到采集设备','device-busy':'设备忙或无法打开','constraints':'设备不支持所选参数','device-ended':'采集设备已断开','media-connection':'媒体连接失败','capture-failed':'采集失败','renderer-crashed':'界面进程异常退出','network':'网络连接失败','server-unavailable':'平台暂不可用'};
+const errors={'none':'无已记录错误','permission-denied':'采集权限被拒绝','device-missing':'未找到采集设备','device-busy':'设备忙或无法打开','constraints':'设备不支持所选参数','device-ended':'采集设备已断开','media-connection':'媒体连接失败','capture-failed':'采集失败','renderer-crashed':'界面进程异常退出','voice-cleanup':'语音缓存清理失败','journal-write':'消息记录写入失败，请检查磁盘空间和写入权限','network':'网络连接失败','server-unavailable':'平台暂不可用'};
 const startupLabels={ready:'启动完成',starting:'启动未完成',failed:'启动失败'};
 const startupStages={data:'读取本地数据',windows:'加载窗口',tray:'初始化系统托盘',ready:'程序就绪'};
 const updateResults={updated:'升级成功','rolled-back':'已回退',failed:'升级失败'};
-const updateErrors={network:'网络错误',signature:'签名校验失败',hash:'文件校验失败',disk:'磁盘空间不足',busy:'设备忙或暂不允许安装',installer:'安装器失败',startup:'新版启动失败',rollback:'回退失败',unsupported:'当前环境不支持'};
+const updateErrors={network:'网络错误',signature:'签名校验失败',hash:'文件校验失败',disk:'磁盘空间不足或文件读写失败',busy:'设备忙或暂不允许安装',installer:'安装器失败',startup:'新版启动失败',rollback:'回退失败',unsupported:'当前环境不支持'};
 const dateText=value=>escape(new Date(value).toLocaleString('zh-CN'));
 const ipv6Labels={
   reachable:'IPv6 公网测试通过',
@@ -66,7 +66,7 @@ const warning=d=>d.issue?'<span class="warning">'+d.issue+'</span>':'';
 function detail(d){
   const u=d.update,r=d.diagnostics;
   const kv=(a,b)=>`<div class="between kv"><span>${a}</span><b>${b}</b></div>`;
-  const rights=(ok,n)=>(ok?'已授权':'未授权')+' · '+(n==null?'数量未知':n+' 台');
+  const rights=(ok,n)=>(ok==null?'等待班级共享设置':ok?'已授权':'未授权')+' · '+(n==null?'数量未知':n+' 台');
   return `<div class="between"><h2>${escape(d.classroomName)}</h2>${status(d)}</div>
     <p>一体机：${escape(d.name)}<br>班主任：${escape(d.ownerAccount ?? '—')}</p>${warning(d)}
     ${u?.status==='unconfirmed'?'<p>请求安装已超过 10 分钟，请核对网络和实际版本。</p>':''}
@@ -76,6 +76,8 @@ function detail(d){
     ${kv('最近直连探测',directProbeLabels[d.directProbe?.result]??'暂无结果')}
     ${d.directProbe?`<small>${formatTime(d.directProbe.at)}</small>`:''}
     <h3>网络自检</h3>
+    ${kv('系统公网 IPv6 地址',r?.network?.ipv6==='no-global-address'?'未发现':
+      ['reachable','unreachable','default-route-ignored'].includes(r?.network?.ipv6)?'已获取':'未知')}
     ${kv('公网 IPv6',ipv6Labels[r?.network?.ipv6]??'尚未上报')}
     ${r?.network?`<small>${formatTime(r.network.checkedAt)}${r.stale?' · 上报已过期':''}</small>`:''}
     ${u?`<h3>最近升级 · ${escape(u.version)}</h3>${kv('进度',labels[u.status]??'待确认')}
@@ -89,9 +91,31 @@ function detail(d){
     <a class="button export" href="/api/diagnostics/${d.id}/export" download>导出诊断</a>`;
 }
 const filters={all:['全部',()=>true],online:['在线',d=>d.online],offline:['离线',d=>!d.online&&d.status==='approved'],issue:['待排查',d=>!!d.issue]};
+function routeSummary(data) {
+  if (!data.routeStats) return '';
+  const rate = (n,d) => d ? Math.round(100*n/d)+'%（'+n+'/'+d+'）' : '—（0/0）';
+  const modes = {watch:'普通观看',voice:'语音通话',video:'视频通话'};
+  const summary = Object.entries(data.routeStats.modes).map(([key,m])=>{
+    const known = m.firstDirect + m.firstRelay;
+    return '<p><b>'+modes[key]+' · '+m.total+' 次</b><br>首次直连 '+rate(m.firstDirect,known)+
+      ' · 首次线路未知 '+(m.total-known)+' · 中继转直连 '+rate(m.converted,m.firstRelay)+
+      '<br>直连 IPv4 '+rate(m.v4,m.direct)+' · IPv6 '+rate(m.v6,m.direct)+' · 地址族未知 '+(m.direct-m.v4-m.v6)+
+      '<br>未直连的最近失败原因　候选不足 '+m.address+' · 连通失败 '+m.connect+' · 其他 '+m.other+
+      ' · 无结果 '+(m.total-m.direct-m.address-m.connect-m.other)+'</p>';
+  }).join('');
+  const candidates = ['未知','仅见 IPv4','已见 IPv6','IPv4 和 IPv6'];
+  const routes = {4:'IPv4 直连',6:'IPv6 直连',direct:'直连（地址族未知）',relay:'中继',unknown:'未知'};
+  const rooms = data.routeStats.rooms.map(r=>
+    '<p><b>'+escape(r.name)+'</b> · 累计中继 '+Math.floor(r.relayMs/1000)+' 秒 · '+routes[r.route]+
+    '<br>最近会话候选　老师端 '+candidates[r.teacher]+' · 一体机 '+candidates[r.student]+'</p>').join('');
+  return '<small>服务启动以来，含进行中和最近 2000 次已结束会话。首次按首个已知线路，转换按首次中继，地址族按曾直连会话的最近已知结果。每次会话只计一次。</small>'+
+    summary+'<b>各班累计中继时长与最近会话</b>'+(rooms || '<p>暂无记录</p>');
+}
+
 export async function mountDeviceHealth(shell,isCurrent){
   let data=await api('/diagnostics');if(!isCurrent())return;
   shell('设备诊断','',`
+    <details class="paper"><summary>直连成功率与中继时长</summary><div id="route-summary"></div></details>
     <section class="paper">
 
       <div class="list-tools"><div class="filter-pair"><input id="diagnostics-filter" type="search" aria-label="搜索设备" placeholder="班级、设备、班主任账号或版本">
@@ -131,6 +155,7 @@ export async function mountDeviceHealth(shell,isCurrent){
   $('#diagnostics-filter').oninput=()=>{if(filter==='issue')filter='all';reset();};
   $('#route-filter').onchange=()=>{filter='all';reset();};
   function refresh(){
+    $('#route-summary').innerHTML=routeSummary(data);
     for (const device of data.devices) device.issue=issueFor(device);
     render();
     if(drawer.open)updateDetail();

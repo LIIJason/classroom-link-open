@@ -1,8 +1,8 @@
-import { selectedRoute } from './watch-route.js';
+import { selectedRoute, directFamily } from './watch-route.js';
+import { createRetryClock } from './route-retry.js';
 
-const RELAY_WAIT_MS = 30_000;
+const RELAY_WAIT_MS = 10_000;
 const ROUTE_STATS_GRACE_MS = 6_000;
-const RETRY_COOLDOWN_MS = 120_000;
 const PROBE_TIMEOUT_MS = 15_000;
 
 function hasDirectCandidate(value) {
@@ -22,7 +22,7 @@ export function createDirectProbe({ send, promote, now = Date.now }) {
   let enabled = false;
   let relaySince = null;
   let unknownSince = null;
-  let nextAttempt = 0;
+  const clock = createRetryClock(now);
   let pending = null;
 
   function finish(action, closePeer = true, reason) {
@@ -41,13 +41,12 @@ export function createDirectProbe({ send, promote, now = Date.now }) {
 
   function request(watchId, networkChanged = false) {
     const time = now();
-    if (!enabled || !watchId || relaySince === null || unknownSince !== null || pending || time < nextAttempt ||
-      (!networkChanged && time - relaySince < RELAY_WAIT_MS)) return;
+    if (!enabled || !watchId || relaySince === null || unknownSince !== null || pending ||
+      (!networkChanged && time - relaySince < RELAY_WAIT_MS) || !clock.take(networkChanged)) return;
     const probe = { id: crypto.randomUUID(), watchId, candidates: [], tracks: [] };
     pending = probe;
-    nextAttempt = time + RETRY_COOLDOWN_MS;
     probe.timeout = setTimeout(() => finish('cancel', true, probeFailure(probe)), PROBE_TIMEOUT_MS);
-    send({ type: 'watch-probe', action: 'start', watchId, probeId: probe.id });
+    send({ type: 'watch-probe', action: 'start', ...(networkChanged && { changed:true }), watchId, probeId: probe.id });
   }
 
   function start(probe, iceServers) {
@@ -85,6 +84,7 @@ export function createDirectProbe({ send, promote, now = Date.now }) {
         const hasFrames = [...stats.values()].some(entry =>
           entry.type === 'inbound-rtp' && entry.kind === 'video' && entry.framesDecoded > 0);
         if (pending === probe && peer.connectionState === 'connected' && direct && preview.videoWidth && hasFrames) {
+          probe.family = directFamily(stats);
           probe.promoting = true;
           send({ type: 'watch-probe', action: 'promote', watchId: probe.watchId, probeId: probe.id });
         }
@@ -154,13 +154,14 @@ export function createDirectProbe({ send, promote, now = Date.now }) {
       request(watchId);
     },
     networkChanged(watchId) { request(watchId, true); },
+    pause() { if (!pending?.promoting) finish('cancel'); relaySince = null; },
     handle,
     reset() {
       finish();
       enabled = false;
       relaySince = null;
       unknownSince = null;
-      nextAttempt = 0;
+      clock.reset();
     },
   };
 }

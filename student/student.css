@@ -1,8 +1,41 @@
-.student-main { max-width: 680px; padding: 35px 24px; margin: auto; }
+:root {
+  --green:#0065d8; --line:#e2e5eb; --muted:#62656e;
+  font-family:system-ui,"Microsoft YaHei",sans-serif;
+  color:#1d1d1f; background:linear-gradient(#f2f7ff,white) fixed;
+}
+.student-main {
+  width:calc(100% - 32px); max-width:500px; padding:24px 28px; margin:20px auto;
+  background:white; border:1px solid var(--line); border-radius:28px; box-shadow:0 12px 48px #122a510a;
+}
 .student-main [hidden] { display: none !important; }
-.student-main > .brand { margin-bottom: 40px; }
-.student-main h1 { font-size: 30px; }
+.student-main > .brand { margin-bottom:20px; font-size:15px }
+.brand-mark { width:21px; height:21px; color:var(--green); margin:0 7px 7px 0 }
+.brand-mark:after { inset:6px auto auto 6px; border:2px solid; width:17px; height:17px; background:none; border-radius:5px }
+.student-main h1 { font-size:28px; text-align:center; overflow-wrap:anywhere; margin:0 }
+.student-main h1:before {
+  content:""; display:block; margin:0 auto 12px; width:68px; height:68px; border-radius:50%;
+  background:linear-gradient(currentColor,currentColor) center 45px/18px 3px no-repeat,
+    linear-gradient(currentColor,currentColor) center 42px/3px 5px no-repeat,
+    linear-gradient(var(--disc),var(--disc)) center 22px/30px 16px no-repeat,
+    linear-gradient(currentColor,currentColor) center 19px/36px 22px no-repeat var(--disc);
+  color:var(--green); --disc:#eaf3ff
+}
+.student-main h2 { font-size:19px; margin:0 }
+.student-main .panel { padding:18px 0; margin:0; border:0; border-top:1px solid var(--line); border-radius:0 }
+.student-main button { border-radius:24px; min-height:44px }
+.student-main .actions { display:flex; align-items:center; justify-content:space-between }
+.student-main .actions { flex-wrap:wrap; margin:16px 0 }
+.student-main p { color:var(--muted); font-size:14px; overflow-wrap:anywhere }
+#state,#pairing-panel,#admin-panel > p:first-child { text-align:center }
+#state { margin:4px 0 16px }
+#time-left { color:var(--green); font-variant-numeric:tabular-nums }
+#pairing-qr { width:min(100%,250px); height:auto }
+@media(prefers-reduced-motion:no-preference) {
+  @keyframes appear { from { opacity:0; transform:translateY(6px) } }
+  #pairing-panel,#admin-actions { animation:appear .24s cubic-bezier(.2,.8,.2,1) }
+  button { transition:transform .15s }
+  button:active { transform:scale(.97) }
+}
 .student-main form { display: grid; gap: 16px; }
 .student-main .inline-form { display: flex; margin-bottom: 20px; }
 #error { color: #a03e32; }
-#binding-details { font-size: 18px; }

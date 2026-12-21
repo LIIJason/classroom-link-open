@@ -26,15 +26,20 @@ export function messageRoutes(database, hub) {
     const notification = content.kind === 'image'
       ? {type:'image-notification', id, mime:content.mime, imageBase64:content.image.toString('base64'),
           ...(content.displaySeconds && {displaySeconds:content.displaySeconds})}
-      : {type:'notification', id, kind:content.kind, ...(content.kind === 'voice' ? {audioBase64:content.audio.toString('base64'), mime:content.mime} : {text:content.text})};
+      : {type:'notification', id, kind:content.kind, ...(content.kind === 'voice'
+        ? {audioBase64:content.audio.toString('base64'), mime:content.mime}
+        : {text:content.text, ...(content.playChime && {playChime:true})})};
     if (!hub.send(device.id, notification, markUnknown)) markUnknown();
     response.status(202).json({ message: publicMessage(id) });
   }
   router.post('/classrooms/:id/messages', (request, response) => {
+    const { playChime } = request.body;
+    if (playChime !== undefined && typeof playChime !== 'boolean') throw new HttpError(400, '无效的提示音设置');
     deliver(request, response, {
       kind: 'text',
       clientKey: text(request.body.clientMessageId, '消息标识', 10, 100),
       text: text(request.body.text, '弹幕文字', 1, 200),
+      playChime,
     });
   });
   let uploads = 0;

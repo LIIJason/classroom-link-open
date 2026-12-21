@@ -6,6 +6,15 @@ export function mountClassroomCall(classroomId, setVideoCallRoute) {
   if (!panel) return () => {};
   const viewer = panel.closest('.viewer');
   const dial = viewer.querySelector('#call-dial');
+  const selector = document.querySelector('#switch-class');
+  const rooms = document.querySelector('.class-rail nav');
+  const shortcuts = document.querySelector('.quick-rooms nav');
+  function setCalling(active) {
+    dial.hidden = active;
+    selector.disabled = active;
+    rooms.inert = active;
+    shortcuts.inert = active;
+  }
   const actions = panel.querySelector('#call-actions');
   const microphone = panel.querySelector('#call-microphone');
   const camera = panel.querySelector('#call-camera');
@@ -49,7 +58,7 @@ export function mountClassroomCall(classroomId, setVideoCallRoute) {
     active.socket.close();
     for (const media of [audio,video]) media.srcObject = null;
     playAudio.hidden = actions.hidden = true;
-    dial.hidden = false;
+    setCalling(false);
     if (active.mode === 'video' && active.connected) showVideoCall(null);
     setStatus(reason);
   }
@@ -73,6 +82,7 @@ export function mountClassroomCall(classroomId, setVideoCallRoute) {
         active.stream = stream;
         active.peer = createCallPeer({
           stream, iceServers:message.iceServers, initiator:true,
+          control:details => send(active,details.type,details),
           signal:details => send(active,'call-signal',details),
           onTrack:track => {
             if (track.kind === 'video' && active.mode === 'video') {
@@ -109,8 +119,8 @@ export function mountClassroomCall(classroomId, setVideoCallRoute) {
     }
     if (active.id !== message.callId) return;
     if (message.type === 'call-pulse') armTimeout(active, 25_000);
-    else if (message.type === 'call-accept') await active.peer?.offer();
-    else if (message.type === 'call-signal') active.peer?.receive(message);
+    else if (message.type === 'call-accept') await active.peer?.offer(message.directProbe);
+    else if (message.type === 'call-signal' || message.type === 'call-probe') active.peer?.receive(message);
     else if (message.type === 'call-end') finish(active, message.message, false);
   }
 
@@ -128,7 +138,7 @@ export function mountClassroomCall(classroomId, setVideoCallRoute) {
     }
     const socket = new WebSocket(new URL('/socket', location.href));
     const active = call = {socket, mode:button.dataset.callMode};
-    dial.hidden = true;
+    setCalling(true);
     actions.hidden = false;
     actions.classList.toggle('voice-only', active.mode === 'voice');
     microphone.disabled = camera.disabled = true;

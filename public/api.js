@@ -1,3 +1,10 @@
+export function messageId() {
+  const provider = globalThis.crypto;
+  if (provider?.randomUUID) return provider.randomUUID();
+  if (!provider?.getRandomValues) throw new Error('无法生成消息编号，请使用新版浏览器通过 HTTPS 访问。');
+  return Array.from(provider.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join('');
+}
+
 export async function api(path, body, options = {}) {
   const binary = body instanceof Blob;
   const response = await fetch(`/api${path}`, {

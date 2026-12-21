@@ -1,13 +1,13 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; connect-src 'none'"><title>教室连接学生端</title><link rel="stylesheet" href="../public/styles.css"><link rel="stylesheet" href="./student.css"><script type="module" src="./renderer.js"></script></head>
 <body><main class="student-main"><div class="brand"><span class="brand-mark" aria-hidden="true"></span>教室连接 · 学生端</div><h1 id="control-title">正在读取设备状态</h1><p id="state" role="status">正在读取设备状态…</p>
-<section id="binding-details" class="panel" hidden></section>
-<section id="call-state" class="panel" role="status" hidden><h2></h2><p></p></section>
 <section id="setup"><details class="panel"><summary>平台地址设置</summary><form id="configure"><label>平台地址<input name="serverUrl" type="url" required placeholder="https://classroom.example.com"></label><button>保存平台地址</button></form></details>
 <section class="panel"><h2>扫码绑定班级</h2><form id="pairing-start"><label>本机名称<input name="name" required maxlength="80" value="教室一体机"></label><button>生成绑定二维码</button></form>
-<div id="pairing-panel" hidden><img id="pairing-qr" width="250" height="250" alt="老师用手机扫描绑定二维码"><p id="pairing-status" role="status"></p>
+<button type="button" class="secondary" id="pairing-discard" hidden>放弃未完成的配对并修改地址</button>
+<div id="pairing-panel" hidden><img id="pairing-qr" width="250" height="250" alt="老师用手机扫描绑定二维码"><p id="pairing-status" role="status"></p><span id="time-left"></span>
 <div class="actions"><button id="pairing-confirm" hidden>确认绑定</button><button id="pairing-cancel" class="secondary">取消绑定</button></div></div></section>
+<p class="muted">确认绑定后自动保存，进入 Windows 时自动连接。关闭已绑定的学生端窗口会收起到托盘。</p>
 </section>
-<section id="admin-panel" class="panel" hidden><h2 id="admin-title">班主任设置</h2><p id="admin-instructions"></p><form id="admin-settings"><label>班主任邮箱或用户名<input name="username" required autocomplete="off"></label><label>班主任密码<input name="password" type="password" required autocomplete="off"></label><button id="verify-admin" value="verify">验证班主任身份</button><div id="admin-actions" hidden><div class="actions"><button value="exit" class="secondary">授权退出学生端</button><button value="unbind" class="danger" hidden>确认解除本机绑定</button></div></div></form><p id="admin-status" role="status"></p></section>
-<p class="muted">确认绑定后自动保存，进入 Windows 时自动连接。关闭窗口只收起到托盘，已绑定设备需由班主任授权退出。</p><button id="unbound-exit" class="secondary" hidden>退出学生端</button><p id="error" role="alert"></p></main></body></html>
+<section id="admin-panel" hidden><p>验证班主任身份后，可授权退出学生端或解除本机绑定。</p><form id="admin-settings"><label>班主任邮箱或用户名<input name="username" required autocomplete="off"></label><label>班主任密码<input name="password" type="password" required autocomplete="off"></label><button id="verify-admin" value="verify">验证班主任身份</button><div id="admin-actions" hidden><div class="actions"><button value="exit" class="secondary">授权退出学生端</button><button value="unbind" class="danger" hidden>确认解除本机绑定</button></div></div></form><p id="admin-status" role="status"></p></section>
+<button id="unbound-exit" class="secondary" hidden>退出学生端</button><p id="error" role="alert"></p></main></body></html>
 

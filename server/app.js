@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DATABASE_PATH, openDatabase } from './database.js';
-import { HttpError, credentials, findLoginAccount, loginIdentifier, hashPassword, hashToken, newToken, passwordValue, requireRole, sessionUser, verifyPassword } from './auth.js';
+import { HttpError, credentials, findLoginAccount, loginIdentifier, hashPassword, hashToken, newToken, passwordValue, requireRole, sessionHash, sessionUser, verifyPassword } from './auth.js';
 import { teacherRoutes } from './teachers.js';
 import { authenticatedDevice, deviceRoutes } from './devices.js';
 import { createRealtimeHub } from './realtime.js';
@@ -73,8 +73,7 @@ export async function createApplication(options = {}) {
   app.use('/api', (request, response, next) => {
     response.set('Cache-Control', 'no-store');
     request.user = sessionUser(database, request);
-    const sessionToken=request.headers.cookie?.split(';').map(value=>value.trim()).find(value=>value.startsWith('classroom_session='))?.slice(18);
-    request.sessionHash=sessionToken?hashToken(sessionToken):null;
+    request.sessionHash=sessionHash(request);
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       const origin = options.publicOrigin ?? `${options.secureCookies ? 'https' : 'http'}://${request.headers.host}`;
       if (request.headers['x-classroom-request'] !== '1' || (request.headers.origin && request.headers.origin !== origin)) {
@@ -150,9 +149,10 @@ export async function createApplication(options = {}) {
     response.json({ user });
   });
   app.post('/api/logout', (request, response) => {
-    const token = request.headers.cookie?.split(';').map((entry) => entry.trim()).find((entry) => entry.startsWith('classroom_session='))?.slice(18);
-    if (token) database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
-    if (request.user) hub.invalidateUser(request.user.id);
+    if (request.sessionHash) {
+      database.prepare('DELETE FROM sessions WHERE token_hash = ?').run(request.sessionHash);
+      hub.invalidateSession(request.sessionHash);
+    }
     response.clearCookie('classroom_session', cookieOptions).json({ ok: true });
   });
 

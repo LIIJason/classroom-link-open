@@ -18,7 +18,7 @@ function invitationHash(code) {
 export function classroomMembershipRoutes(db, hub, publicOrigin, secureCookies) {
   const router = Router();
   const getRoom = db.prepare(`SELECT c.id,c.name,c.owner_id AS ownerId,c.status,
-      c.share_camera AS shareCamera,c.share_microphone AS shareMicrophone,c.allow_calls AS allowCalls,
+      1 AS shareCamera,1 AS shareMicrophone,c.allow_calls AS allowCalls,
       (p.classroom_id IS NOT NULL) AS pendingTakeover,p.transfer_id AS takeoverTransferId
     FROM classrooms c LEFT JOIN classroom_takeovers p ON p.classroom_id=c.id WHERE c.id=?`);
   const getTeacher = db.prepare(`SELECT u.id,u.name FROM users u

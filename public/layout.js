@@ -1,6 +1,15 @@
+import { updateRows } from './workspace-motion.js';
+
 export const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const $=selector=>document.querySelector(selector);
 const paths={
+  settings:'M3 7h5m4 0h9M3 17h9m4 0h5M8 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M12 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
+  chevron:'M9 5l7 7-7 7',
+  check:'M4 12l5 5L20 6',
+  rail:'M3 4h18v16H3z M9 4v16',
+  sound:'M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8 M19 5q7 7 0 14',
+  expand:'M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6',
+  phone:'M4 3H8L10 8L7 10Q9 15 14 17L16 14L21 16V20Q20 23 13 20Q4 16 2 6Z',
   '':'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   camera:'M2 6h14v12H2z M16 10l6-4v12l-6-4',
   image:'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M16 8h1',
@@ -41,45 +50,113 @@ export function autoRefresh(current,action,ms=15000){
   }
   setTimeout(tick,ms);
 }
+const roomRoles=[['all','全部'],['owner','我负责的'],['member','我加入的']];
+const matchRole=(room,role)=>role==='all'||Boolean(room.isOwner)===(role==='owner');
+const roomState=room=>room.online?'在线':room.deviceId?'离线':'待绑定';
+function roomBadge(room){
+  const state=roomState(room);
+  return `<span class="rail-state" data-state="${state}">${state}</span>`;
+}
 export function showClasses(shell,classes,deletedCount=0){
   const actions=`<a href="#deleted" class="button secondary">已删除班级（${deletedCount}）</a>`;
-  shell('我的班级','管理自己负责的班级，也可进入已获授权的班级。',`<section class="paper">
-    <div class="list-tools"><input id="class-filter" type="search" aria-label="搜索班级" placeholder="搜索班级或设备"><div class="tabline"></div></div>
-    <div id="classes" class="class-tiles"></div><div class="pager"></div>
+  shell('我的班级','',`<section class="room-directory">
+    <div class="room-tools"><input id="class-filter" type="search" aria-label="搜索班级" placeholder="搜索班级或设备">
+      <select id="class-state" aria-label="设备状态"></select>
+      <div class="segments" role="group" aria-label="班级分类"></div></div>
+    <div id="classes"></div><div class="pager"></div>
+    <nav class="room-dock" aria-label="常用操作"><a href="#" aria-current="page">${navIcon('')}班级</a>
+      <a href="#class-requests">${navIcon('teachers')}加入与移交</a>
+      <a href="#guide/start">${navIcon('devices')}接入指南</a></nav>
   </section>`,actions);
-  const states={online:'在线',offline:'离线',pending:'待绑定'};
-  const state=c=>c.online?'online':c.deviceId?'offline':'pending';
   let filter='all';
   function render(page=1){
     const query=$('#class-filter').value.trim().toLowerCase();
     const found=classes.filter(c=>[c.name,c.deviceName??''].some(v=>v.toLowerCase().includes(query)))
       .sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}));
-    tabs($('.tabline'),[['all','全部 '+found.length],...Object.entries(states).map(([s,l])=>[s,l+' '+found.filter(c=>state(c)===s).length])],filter,s=>{filter=s;render();});
-    const rows=paginate($('.pager'),found.filter(c=>filter==='all'||state(c)===filter),page,render,12);
-    $('#classes').innerHTML=rows.map(c=>{
-      const label=`<span class="status ${state(c)}">${states[state(c)]}</span>`;
+    const rooms=found.filter(c=>matchRole(c,filter));
+    const state=$('#class-state').value;
+    $('#class-state').innerHTML='<option value="">全部状态</option>'+['在线','离线','待绑定'].map(label=>
+      `<option value="${label}" ${state===label?'selected':''}>${label} (${rooms.filter(c=>roomState(c)===label).length})</option>`
+    ).join('');
+    const rows=paginate($('.pager'),rooms.filter(c=>!state||roomState(c)===state),page,render,12);
+    updateRows($('#classes'),rows.map(c=>{
       const name=esc(c.name);
-      return `<article class="class-tile"><div class="class-tile-status">${label}${c.pendingTakeover?'<span class="status pending">待接管</span>':''}</div><h3><a href="#classroom/${c.id}">${name}</a></h3>
-        <p>${esc(c.deviceName ?? '等待设备扫码')} · ${c.isOwner?'班主任':'科任老师'}</p>
-        <div class="actions"><a class="button class-enter" href="#classroom/${c.id}" aria-label="进入班级：${name}">进入班级</a>
-        ${c.isOwner?`<a class="button secondary" href="#class-manage/${c.id}">管理班级</a>`:''}</div></article>`;
-    }).join('') || '<div class="empty">暂无匹配班级</div>';
+      return `<article class="room-row"><a href="#classroom/${c.id}" aria-label="进入班级：${name}">${navIcon('devices')}
+        <div><h3>${name}</h3><small>${c.isOwner?'班主任':'科任老师'} · ${esc(c.deviceName ?? '等待设备扫码')}${c.pendingTakeover?' · 待接管':''}</small></div>
+        ${roomBadge(c)}</a>
+        ${c.isOwner?`<a class="room-manage" href="#class-manage/${c.id}" aria-label="管理班级">管理</a>`:''}</article>`;
+    }).join('') || '<div class="empty">暂无匹配班级</div>',row=>row.querySelector('a')?.hash);
   }
-  $('#class-filter').oninput=()=>render();render();
+  const roles=$('.room-tools .segments');
+  tabs(roles,roomRoles,filter,role=>{
+    filter=role;
+    for(const button of roles.children)button.setAttribute('aria-pressed',button.dataset.key===role);
+    render();
+  });
+  $('#class-filter').oninput=$('#class-state').onchange=()=>render();render();
+}
+
+const draftsByUser = new WeakMap();
+
+function renderClassRail(root,brand,user,current,classes){
+  if (!root.querySelector('.class-rail')) {
+    root.innerHTML=`<aside class="class-rail" id="class-rail" hidden>
+      <div class="between">${brand}<button class="dismiss" aria-label="收起班级列表">×</button></div>
+      <h2><a href="#">我的班级</a></h2>
+      <input type="search" placeholder="搜索班级或设备" aria-label="搜索班级或设备">
+      <div class="segments" role="group" aria-label="班级分类">
+        ${roomRoles.map(([key,label])=>`<button aria-pressed="${key==='all'}" data-role="${key}">${label}</button>`).join('')}
+      </div>
+      <nav aria-label="班级列表"></nav>
+      <footer><a href="#class-requests">${navIcon('teachers')}加入与移交</a>
+      <a href="#guide">${navIcon('audit')}使用指南</a>
+      <a href="#security">${navIcon('security')}${esc(user.name)}</a></footer>
+    </aside><main class="watch-main"></main>`;
+  }
+  const rail=root.querySelector('.class-rail');
+  const search=rail.querySelector('input');
+  const list=rail.querySelector('nav');
+  const filters=rail.querySelector('.segments');
+  const ordered=classes.filter(room=>room.status==='active')
+    .sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}));
+  function render(){
+    const role=filters.querySelector('[aria-pressed=true]').dataset.role;
+    const query=search.value.trim().toLowerCase();
+    list.innerHTML=ordered.filter(room=>
+      matchRole(room,role) &&
+      [room.name,room.deviceName??''].some(value=>value.toLowerCase().includes(query))
+    ).map(room=>{
+      return `<a href="#classroom/${room.id}" ${room.id===current.id?'aria-current="page"':''}>
+        ${navIcon('devices')}<span><strong>${esc(room.name)}</strong><small>${room.isOwner?'班主任':'科任老师'} · ${esc(room.deviceName??'暂无设备')}</small></span>
+        ${roomBadge(room)}</a>`;
+    }).join('')||'<p>暂无匹配班级</p>';
+  }
+  search.oninput=render;
+  filters.onclick=event=>{
+    const button=event.target.closest('button');
+    if(!button)return;
+    for(const item of filters.children)item.setAttribute('aria-pressed',item===button);
+    render();
+  };
+  render();
 }
 
 export function showViewer(root,brand,user,c,classes){
   const name=esc(c.name);
+  const rooms=classes.filter(room=>room.status==='active');
   const canCall=user.role==='teacher';
-  root.innerHTML=`<div class="watch-head">${brand}<a href="#security">${esc(user.name)}</a></div>
-  <main class="watch-main">
-    <header class="between"><div>
-    <select id="switch-class" aria-label="切换班级">${classes.filter(x=>x.status==='active').map(x=>`<option value="${x.id}" ${c.id===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div>
-    <a class="button secondary" href="#">结束观看</a></header>
+  renderClassRail(root,brand,user,c,classes);
+  const main=root.querySelector('.watch-main');
+  main.innerHTML=`
+    <header class="between"><button id="toggle-rail" aria-label="班级列表" aria-expanded="false" aria-controls="class-rail">${navIcon('rail')}</button><div>
+    <select id="switch-class" aria-label="切换班级">${rooms.map(x=>`<option value="${x.id}" ${c.id===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select>
+    <small>${esc(c.deviceName??'待绑定')} · ${c.isOwner?'班主任':'科任老师'}</small></div>
+    ${c.isOwner?`<a class="manage-current" href="#class-manage/${c.id}">管理班级</a>`:''}
+    <a class="button secondary" aria-label="结束观看" title="结束观看" href="#"><span>结束观看</span></a></header>
     <div class="watch-grid"><section class="viewer">
       <div class="watch-controls"><div class="segments" role="group" aria-label="画面来源"><button id="screen-mode" aria-pressed="true">${navIcon('devices')}屏幕</button><button id="camera-mode" aria-pressed="false" disabled>${navIcon('camera')}摄像头</button></div>
-      ${canCall ? `<div id="call-dial" role="group" aria-label="发起通话"><button type="button" data-call-mode="voice">语音通话</button>
-      <button type="button" data-call-mode="video">视频通话</button></div>` : ''}</div>
+      ${canCall ? `<div id="call-dial" role="group" aria-label="发起通话"><button type="button" aria-label="语音通话" title="语音通话" data-call-mode="voice">${navIcon('phone')}</button>
+      <button type="button" aria-label="视频通话" title="视频通话" data-call-mode="video">${navIcon('camera')}</button></div>` : ''}</div>
       ${canCall ? '<div id="call-bar" class="watch-controls" hidden><b id="call-route" class="route"></b></div>' : ''}
       <div class="video-surface">
         ${canCall ? '<video id="call-video" autoplay playsinline muted hidden></video>' : ''}
@@ -89,6 +166,7 @@ export function showViewer(root,brand,user,c,classes){
         <span id="main-video-label" hidden></span>
         <button type="button" id="swap-video" title="轻点交换画面，拖动可移动小窗" hidden><span></span><span aria-hidden="true">⇄</span></button>
         <button type="button" id="fullscreen" aria-label="全屏">⛶</button>
+        <button id="reset-zoom" type="button" hidden aria-label="恢复原始大小"></button>
       </div>
       ${canCall ? `<div id="classroom-call" aria-label="教室通话">
         <div id="call-feedback"><span id="call-status" role="status" hidden></span></div>
@@ -100,22 +178,38 @@ export function showViewer(root,brand,user,c,classes){
         <button type="button" id="call-play-audio" class="secondary" hidden>播放通话声音</button>
         <audio id="call-audio" autoplay hidden></audio>
       </div>` : ''}
-      <div class="stream-state"><b id="route" class="route"></b><span id="watch-status" role="status"></span><button id="retry-watch" hidden>重新连接</button><span id="video-statistics"></span><button type="button" id="capture-frame" disabled>${navIcon('image')}保存观看截图</button></div>
+      <div class="stream-tools">
+        <div class="stream-state"><b id="route" class="route"></b><span id="watch-status" role="status"></span><button id="retry-watch" hidden>重新连接</button>
+          <select id="video-quality" aria-label="画质"><option value="auto">自动</option><option value="smooth">流畅</option><option value="standard">标准</option><option value="high">高清</option></select>
+          <label class="sound-control" title="接收系统声音"><input id="request-system-audio" type="checkbox" aria-label="接收系统声音">${navIcon('sound')}</label>
+          <label class="sound-control" title="接收教室麦克风"><input id="request-microphone" aria-label="接收教室麦克风" type="checkbox" disabled>${navIcon('microphone')}</label>
+          <button type="button" id="capture-frame" disabled aria-label="保存观看截图" title="保存观看截图">${navIcon('image')}</button></div>
+        <button id="expand-view" aria-label="全屏" title="全屏">${navIcon('expand')}</button>
+        <button id="toggle-notes" aria-controls="class-notes" aria-expanded="false">${navIcon('announcements')}<span>班级通知</span></button>
+      </div>
       <button id="resume-audio" hidden>点此播放声音</button>
-      <details id="watch-settings"><summary>观看设置</summary>
-      <div class="watch-settings-selects"><select id="camera-source" aria-label="教室摄像头" hidden><option value="">默认摄像头</option></select>
-      <select id="video-quality" aria-label="画质"><option value="auto">画质 · 自动</option><option value="smooth">流畅</option><option value="standard">标准</option><option value="high">高清</option></select></div>
-      <div class="audio-row"><label>系统声音<input id="request-system-audio" type="checkbox" aria-label="接收系统声音"></label>
-        <label>教室麦克风<input id="request-microphone" aria-label="接收教室麦克风" type="checkbox" disabled></label>
-        <select id="microphone-source" aria-label="教室麦克风来源" hidden disabled></select>
-        <label><input id="request-dual-view" type="checkbox">直连时显示双画面</label></div></details>
-      <div id="media-permission-status" role="status"></div><div id="microphone-status" role="status"></div><div id="quality-status" role="status"></div>
+      <details id="watch-settings" class="watch-card" name="watch-panels">
+      <summary>${navIcon('settings')}观看设置<small id="settings-summary"></small>${navIcon('chevron')}</summary>
+      <label class="source-row"><span>${navIcon('microphone')}麦克风来源</span><select id="microphone-source" aria-label="教室麦克风来源" hidden disabled></select></label>
+      <label class="source-row"><span>摄像头来源</span><select id="camera-source" aria-label="教室摄像头" hidden><option value="">默认摄像头</option></select></label>
+      <div class="audio-row"><label><input id="request-dual-view" type="checkbox">直连时显示双画面</label></div>
+      <small id="video-statistics"></small>
+      <div id="quality-status" role="status"></div></details>
+      <div id="media-permission-status" role="status"></div><div id="microphone-status" role="status"></div>
       <audio id="remote-system-audio" hidden></audio><audio id="remote-microphone-audio" hidden></audio></section>
-    <section class="composer paper">
-      <h2>班级通知</h2>
+    <details class="quick-rooms watch-card" name="watch-panels" open>
+      <summary>${navIcon('')}快捷切班<small>${rooms.length} 个班级</small>${navIcon('chevron')}</summary><nav aria-label="快捷切班">
+      ${rooms.map(x=>`<a href="#classroom/${x.id}" ${c.id===x.id?'aria-current="page"':''}>
+        ${navIcon('devices')}<strong>${esc(x.name)}</strong>${c.id===x.id
+          ? `<small><span class="current-room">当前班级</span><span class="live-room">观看中</span>${navIcon('check')}</small>`
+          : roomBadge(x)}</a>`).join('')}
+    </nav></details>
+    <section class="composer paper" id="class-notes" hidden>
+      <div class="between"><h2>班级通知</h2><button class="dismiss" aria-label="收起班级通知">×</button></div>
       <div class="segments"><button id="text-tab" aria-pressed="true">${navIcon('text')}弹幕</button><button id="voice-tab" aria-pressed="false">${navIcon('microphone')}语音</button><button id="image-tab" aria-pressed="false">截图</button></div>
       <form id="text-message"><div class="write"><textarea aria-label="通知内容" name="text" maxlength="200" rows="4" required placeholder="输入通知内容"></textarea><small id="counter">0 / 200</small></div>
-        <button aria-label="发送弹幕">发送弹幕给${name}</button></form>
+        <label class="checkbox-label"><input type="checkbox" name="playChime">播放提示音</label>
+        <button aria-label="发送弹幕" title="发送弹幕给${name}">发送弹幕</button></form>
       <div id="voice-pane" hidden><p>录完可试听，最长 60 秒。</p><div class="between"><button id="record-voice" class="secondary">开始录音</button><span id="record-duration">00:00</span></div><audio id="voice-preview" controls hidden></audio>
         <button id="send-voice" aria-label="发送语音" disabled>发送语音给${name}</button></div>
       <div id="image-pane" hidden>
@@ -142,17 +236,35 @@ export function showViewer(root,brand,user,c,classes){
         </div>
         <button type="button" id="send-image" aria-label="发送截图" disabled>发送截图给${name}</button></div>
       <section id="results-pane" hidden><h3>本次发送</h3><div id="message-results" role="status"></div></section>
-    </section></div>
-  </main>`;
+    </section></div>`;
   $('#switch-class').onchange=e=>location.hash='classroom/'+e.target.value;
   const count=()=>$('#counter').textContent=$('textarea').value.length+' / 200';
   // Keep the compact preview until the pointer click finishes (blur fires first).
   const grid=$('.watch-grid'), text=$('textarea');
+  if(!draftsByUser.has(user))draftsByUser.set(user,new Map());
+  const drafts=draftsByUser.get(user);
+  const draft=drafts.get(c.id)??{text:'',playChime:false};
+  const chime=$('#text-message').elements.playChime;
+  text.value=draft.text;
+  chime.checked=draft.playChime;
+  count();
   let expandTimer;
   text.onfocus=()=>{ clearTimeout(expandTimer); grid.classList.add('composing'); };
   text.onblur=()=>{ expandTimer=setTimeout(()=>grid.classList.remove('composing'),350); };
-  text.oninput=count;
-  $('#text-message').onreset=()=>$('#counter').textContent='0 / 200';
+  text.oninput=chime.onchange=()=>{
+    count();
+    draft.text=text.value;
+    draft.playChime=chime.checked;
+    if(text.value)drafts.set(c.id,draft);
+    else drafts.delete(c.id);
+  };
+  $('#text-message').onreset=()=>{
+    draft.text='';
+    draft.playChime=false;
+    draft.pending=null;
+    drafts.delete(c.id);
+    $('#counter').textContent='0 / 200';
+  };
   const panes={text:$('#text-message'),voice:$('#voice-pane'),image:$('#image-pane')};
   for(const active of Object.keys(panes))$(`#${active}-tab`).onclick=()=>{
     for(const [kind,pane] of Object.entries(panes)){
@@ -161,7 +273,7 @@ export function showViewer(root,brand,user,c,classes){
     }
     if(active!=='voice')$('#voice-preview').pause();
   };
-  $('#fullscreen').onclick=()=>{
+  $('#expand-view').onclick=$('#fullscreen').onclick=()=>{
     const surface=$('.video-surface');
     const video=$('.viewer[data-call-picture] .video-surface:not([data-call-screen-main]) #call-video') ??
       $('.video-surface[data-extra-main] #extra-video') ?? $('#screen-video');
@@ -169,4 +281,5 @@ export function showViewer(root,brand,user,c,classes){
     else if(surface.requestFullscreen)surface.requestFullscreen().catch(()=>video.webkitEnterFullscreen?.());
     else video.webkitEnterFullscreen?.();
   };
+  return draft;
 }

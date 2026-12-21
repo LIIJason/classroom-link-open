@@ -1,17 +1,20 @@
-import {selectedRoute,routeNames} from './watch-route.js';
+import { listenNetwork } from './route-retry.js';
+import {selectedRoute,directFamily,routeNames} from './watch-route.js';
 import {$} from './layout.js';
-import { api } from './api.js';
-import { qualityModes, qualityNames } from './quality.js';
+import { api, messageId } from './api.js';
+import { qualityModes, qualityNames, relayQualityLabels } from './quality.js';
 import { createDirectProbe } from './direct-probe.js';
 import { createDirectExtra } from './direct-extra.js';
 import { bindSmallVideoDrag } from './small-video.js';
+import { mountViewerControls } from './viewer-controls.js';
 import {downloadVideoFrame, mountImageMessage} from './classroom-images.js';
 import { mountClassroomCall } from './classroom-call.js';
 
-export function mountClassroom(classroom, notify) {
+export function mountClassroom(classroom, notify, draft) {
   const video = document.querySelector('#screen-video');
   const extraVideo = document.querySelector('#extra-video');
   const surface = video.parentElement;
+  const controls = mountViewerControls(surface);
   const reconnectingFrame = $('#reconnecting-frame');
   const mainVideoLabel = $('#main-video-label');
   const swapVideo = $('#swap-video');
@@ -24,6 +27,7 @@ export function mountClassroom(classroom, notify) {
   const statistics = document.querySelector('#video-statistics');
   let activeSource = 'screen';
   let protectionLevel = 'normal';
+  let relayQuality = null;
   let lastVideoSample;
   const savedQuality = (source) => {
     try { const value = localStorage.getItem(`classroom-quality-${source}`); return qualityModes.includes(value) ? value : 'auto'; }
@@ -34,7 +38,38 @@ export function mountClassroom(classroom, notify) {
   const systemSelect = document.querySelector('#request-system-audio');
   const microphoneSelect = document.querySelector('#request-microphone');
   const microphoneSource = $('#microphone-source');
+  const settings = $('#watch-settings');
+  const settingsSummary = $('#settings-summary');
+  function updateSettingsSummary() {
+    settingsSummary.textContent = microphoneSelect.checked && !microphoneSource.hidden
+      ? microphoneSource.selectedOptions[0]?.text || '默认麦克风'
+      : qualitySelect.selectedOptions[0].text + '画质';
+  }
+  updateSettingsSummary();
   const microphoneStatus = $('#microphone-status');
+  const sourceStatus = $('#media-permission-status');
+  const sourceErrors = new Map();
+  let extraErrorSource;
+  function clearExtraError() {
+    if (!extraErrorSource) return;
+    sourceErrors.delete(extraErrorSource);
+    extraErrorSource = undefined;
+    sourceStatus.textContent = [...sourceErrors.values()].join(' · ');
+  }
+  function showSourceError({source, reason}) {
+    const name = {camera:'教室摄像头', microphone:'教室麦克风', screen:'教室屏幕', system:'系统声音'}[source];
+    if (!name) return;
+    const detail = {
+      deployment:'一体机未获部署授权',
+      'permission-denied':'系统拒绝访问，请检查一体机的 Windows 权限',
+      'device-missing':'未找到设备',
+      'device-busy':'设备无法启动，可能正被其他程序使用',
+      constraints:'所选设备或采集设置不可用',
+      'device-ended':'采集已中断',
+    }[reason] ?? '暂时无法采集';
+    sourceErrors.set(source, `${name}：${detail}`);
+    sourceStatus.textContent = [...sourceErrors.values()].join(' · ');
+  }
   const dualSelect = $('#request-dual-view');
   try { dualSelect.checked = localStorage.getItem('classroom-dual-view') === 'true'; } catch {}
   let microphoneId = '', pendingMicrophone;
@@ -42,21 +77,26 @@ export function mountClassroom(classroom, notify) {
   let lastGood,selection,restoreOnFailure=false,changeTimer;
   let lastRoute=null,routeSentAt=0;
   let hadDirect=false, directSince=null, extraAllowed=false, dual=false, preferredMain, recoveryPending=false;
+  let primaryVideoEnded = false;
   let callRoute = null, callScreenReady = false, callScreenMain = false, watchCorner;
   const viewName = {camera:'摄像头', screen:'教室屏幕', call:'通话画面'};
   const otherSource = value => value === 'screen' ? 'camera' : 'screen';
-  function mainSource() { return dual ? preferredMain ?? 'camera' : source; }
+  function mainSource() { return dual ? (primaryVideoEnded ? otherSource(activeSource) : preferredMain ?? 'camera') : source; }
   function mainVideo() { return surface.hasAttribute('data-extra-main') ? extraVideo : video; }
   function applyLayout() {
     const inCall = callRoute !== null;
     const main = inCall ? (callScreenMain ? 'screen' : 'call') : mainSource();
     const small = inCall ? (callScreenMain ? 'call' : 'screen') : otherSource(main);
-    const hasSmall = inCall ? callScreenReady : dual;
+    const hasSmall = inCall ? callScreenReady : dual && !primaryVideoEnded;
+    controls.setMain(inCall && !callScreenMain ? $('#call-video') :
+      !inCall && dual && main !== activeSource ? extraVideo : video, main);
     if (!hasSmall) resetSmallVideoDrag();
     surface.toggleAttribute('data-call-screen', inCall && hasSmall);
     surface.toggleAttribute('data-call-screen-main', inCall && callScreenMain);
-    surface.toggleAttribute('data-dual', !inCall && dual);
+    surface.toggleAttribute('data-dual', !inCall && hasSmall);
     surface.toggleAttribute('data-extra-main', !inCall && dual && main !== activeSource);
+    surface.toggleAttribute('data-extra-only', !inCall && dual && primaryVideoEnded);
+    extraVideo.setAttribute('aria-hidden', String(inCall || !dual || main === activeSource));
     swapVideo.hidden = mainVideoLabel.hidden = !hasSmall;
     mainVideoLabel.textContent = viewName[main];
     swapVideo.firstElementChild.textContent = viewName[small];
@@ -76,7 +116,9 @@ export function mountClassroom(classroom, notify) {
     video:extraVideo, send:signal,
     onReady(ready) {
       dual = ready;
+      if (ready) clearExtraError();
       applyLayout();
+      if (ready) takeOverSecondary();
     },
   });
   const resetSmallVideoDrag = bindSmallVideoDrag(surface, swapVideo, () => {
@@ -86,14 +128,28 @@ export function mountClassroom(classroom, notify) {
     } else moveMain(otherSource(mainSource()));
   });
   const retry=$('#retry-watch'),resume=$('#resume-audio');
-  function publishRoute(route){
+  function refreshRouteLabel() {
+    const route = $('#route');
+    route.textContent = lastRoute === 'relay' && relayQuality !== null ? '中继 · 省流' : routeNames[lastRoute] ?? '';
+  }
+  function setRelayQuality(level) {
+    relayQuality = level;
+    qualitySelect.disabled = level !== null;
+    qualitySelect.title = level !== null ? '恢复直连后应用原画质' : '';
+    refreshRouteLabel();
+  }
+  function qualityRestoredText(mode = qualitySelect.value) {
+    return protectionLevel === 'normal' ? `已应用：${qualityNames[mode]}${activeSource === 'camera' ? ' · 目标 30 帧/秒' : ' · 文字清晰优先'}`
+      : '服务器负载较高，已临时切换为流畅画质';
+  }
+  function publishRoute(route,family){
     if(disposed||!watchId)return;
-    $('#route').textContent=routeNames[route];
     $('#route').dataset.route=route;
     if(route!==lastRoute||Date.now()-routeSentAt>=12000){
-      signal({type:'watch-route',watchId,route});
+      signal({type:'watch-route',watchId,route,family});
       lastRoute=route;routeSentAt=Date.now();
     }
+    refreshRouteLabel();
     if (watchMode === 'call-screen') {
       updateCallScreen();
       if (route === 'relay') problem('教室屏幕无法直连');
@@ -113,6 +169,7 @@ export function mountClassroom(classroom, notify) {
     source=value;
     applyLayout();
     qualitySelect.value=savedQuality(value);
+    updateSettingsSummary();
   }
   function problem(message){
     if(disposed)return;
@@ -124,7 +181,7 @@ export function mountClassroom(classroom, notify) {
       later(() => { if (generation === connectionGeneration && watchMode === 'call-screen') connect(); }, 15_000);
       return;
     }
-    watchStatus.textContent=message;
+    setWatchStatus(message);
     retry.hidden=false;
     if(restoreOnFailure&&lastGood&&!changeTimer){
       restoreOnFailure=false;
@@ -137,10 +194,10 @@ export function mountClassroom(classroom, notify) {
     }
   }
   const watchStatus = document.querySelector('#watch-status');
-  const recordButton = document.querySelector('#record-voice');
-  const sendVoice = document.querySelector('#send-voice');
-  const preview = document.querySelector('#voice-preview');
-  const durationLabel = document.querySelector('#record-duration');
+  function setWatchStatus(text, live=false) {
+    watchStatus.textContent=text;
+    watchStatus.toggleAttribute('data-live',live);
+  }
   const results = document.querySelector('#message-results');
   const timers = new Set();
   let disposed = false;
@@ -150,12 +207,6 @@ export function mountClassroom(classroom, notify) {
   let watchId;
   let activeProbeId;
   let candidates = [];
-  let recorder;
-  let microphone;
-  let recordingTimer;
-  let recordingStart;
-  let voice;
-  let previewUrl;
   let connectionGeneration = 0;
   const directProbe = createDirectProbe({
     send: signal,
@@ -169,7 +220,7 @@ export function mountClassroom(classroom, notify) {
       bindViewingPeer(peer);
       for (const player of Object.values(audioPlayers)) { player.pause(); player.srcObject = null; }
       for (const track of probe.tracks) playTrack(track, peer);
-      publishRoute('direct');
+      publishRoute('direct',probe.family);
       previous?.close();
     },
   });
@@ -190,7 +241,7 @@ export function mountClassroom(classroom, notify) {
     if (watchId && backgroundVideoPause) {
       signal({type:'watch-visibility', watchId, paused:document.hidden});
     }
-    if (document.hidden) extra.restart();
+    if (document.hidden) { extra.restart(); directProbe.pause(); }
     else if (lastRoute === 'direct') publishRoute(lastRoute);
     lastVideoSample = null;
     updateCaptureButton();
@@ -200,12 +251,15 @@ export function mountClassroom(classroom, notify) {
     extra.reset();
     activeProbeId = undefined;
     lastRoute=null;
+    setRelayQuality(null);
     hadDirect=false;
     directSince=null;
     extraAllowed=false;
+    primaryVideoEnded=false;
     backgroundVideoPause=false;
     pendingMicrophone = undefined;
     microphoneSource.hidden = microphoneSource.disabled = true;
+    updateSettingsSummary();
     microphoneStatus.textContent = '';
     if(!disposed){$('#route').textContent=''; delete $('#route').dataset.route; resume.hidden=true;}
     peer?.close();
@@ -219,6 +273,15 @@ export function mountClassroom(classroom, notify) {
     watchId = null;
     lastVideoSample = null;
     statistics.textContent = '';
+  }
+  function failWatch(message) {
+    if (watchMode === 'call-screen') return problem(message);
+    connectionGeneration++;
+    const connection = socket;
+    socket = null;
+    connection?.close();
+    releasePeer();
+    problem(message);
   }
   async function playTrack(event, currentPeer) {
     if (disposed || peer !== currentPeer) return;
@@ -242,7 +305,7 @@ export function mountClassroom(classroom, notify) {
       try { await player.play(); } catch { if (peer === currentPeer && !disposed && !player.muted) resume.hidden = false; }
     }
   }
-  function bindViewingPeer(currentPeer) {
+  function bindViewingPeer(currentPeer, onConnected) {
     currentPeer.onicecandidate = ({ candidate }) => {
       if (peer === currentPeer && candidate) signal({ type: 'signal', watchId, probeId: activeProbeId, candidate: candidate.toJSON() });
     };
@@ -252,11 +315,12 @@ export function mountClassroom(classroom, notify) {
       const state = currentPeer.connectionState;
       updateCaptureButton();
       if (state === 'connected') {
+        onConnected?.();
         recoveryPending = false;
         if (watchMode === 'normal') lastGood = { ...selection };
         restoreOnFailure = false;
         retry.hidden = true;
-        watchStatus.textContent = '● 实时连接';
+        setWatchStatus('● 实时连接',true);
         publishRoute('connecting');
       } else if (['failed', 'disconnected'].includes(state)) {
         publishRoute('connecting');
@@ -266,12 +330,13 @@ export function mountClassroom(classroom, notify) {
         }
         directProbe.observe('connecting', watchId);
         if (hadDirect && retry.hidden) {
-          watchStatus.textContent = '正在恢复单画面…';
+          setWatchStatus('正在恢复单画面…');
           if (state === 'failed') recoverSingle();
           else later(() => {
             if (peer === currentPeer && currentPeer.connectionState === 'disconnected') recoverSingle();
           }, 3500);
-        } else problem('画面连接中断');
+        } else if (state === 'failed') failWatch('画面连接中断');
+        else problem('画面连接中断');
       }
     };
   }
@@ -280,23 +345,37 @@ export function mountClassroom(classroom, notify) {
     recoveryPending = true;
     connect(true);
   }
-  function connect(keepFrame = false) {
+  function takeOverSecondary() {
+    if (disposed || watchMode !== 'normal' || !primaryVideoEnded || !dual || changeTimer) return;
+    const failedSource = activeSource;
+    preferredMain = otherSource(activeSource);
+    setSource(preferredMain);
+    connect(true, {reuseSocket:true, preserveError:failedSource});
+  }
+  function connect(keepFrame = false, options = {}) {
     if (disposed || watchMode === 'paused') return;
     const generation = ++connectionGeneration;
-    if (keepFrame === true && video.readyState >= 2 && video.videoWidth) {
+    const picture = mainVideo();
+    if (keepFrame === true && picture.readyState >= 2 && picture.videoWidth) {
       try {
-        reconnectingFrame.width = video.videoWidth;
-        reconnectingFrame.height = video.videoHeight;
-        reconnectingFrame.getContext('2d').drawImage(video, 0, 0);
+        reconnectingFrame.width = picture.videoWidth;
+        reconnectingFrame.height = picture.videoHeight;
+        reconnectingFrame.getContext('2d').drawImage(picture, 0, 0);
         reconnectingFrame.hidden = false;
       } catch { clearReconnectingFrame(); }
     } else if (keepFrame !== true) {
       recoveryPending = false;
       clearReconnectingFrame();
     }
-    socket?.close();
+    const reuse = options.reuseSocket && socket?.readyState === WebSocket.OPEN;
+    if (!reuse) socket?.close();
     releasePeer();
-    watchStatus.textContent = keepFrame === true ? '正在恢复单画面…' : '正在连接学生端…';
+    const carriedError = sourceErrors.get(options.preserveError);
+    sourceErrors.clear();
+    if (carriedError) sourceErrors.set(options.preserveError, carriedError);
+    extraErrorSource = undefined;
+    sourceStatus.textContent = carriedError ?? '';
+    setWatchStatus(keepFrame === true ? '正在恢复单画面…' : '正在连接学生端…');
     retry.hidden=true;
     const callScreen = watchMode === 'call-screen';
     activeSource = callScreen ? 'screen' : source;
@@ -304,11 +383,18 @@ export function mountClassroom(classroom, notify) {
       : {source,cameraId:cameraSelect.value,systemAudio:systemSelect.checked,microphone:microphoneSelect.checked,microphoneId,quality:qualitySelect.value};
     qualityStatus.textContent = '等待学生端确认画质';
     protectionLevel = 'normal';
-    const connection = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/socket`);
+    const connection = reuse ? socket : new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/socket`);
     socket = connection;
     let processing = Promise.resolve();
-    connection.onopen = () => {if(!disposed&&socket===connection)signal({type:'watch',classroomId:classroom.id,media:selection,videoPaused:document.hidden,...(callScreen && {directOnly:true})});};
-    later(()=>{if(socket===connection&&peer?.connectionState!=='connected'&&retry.hidden)problem('连接超时，请检查网络');},22000);
+    const requestWatch = () => {
+      if (!disposed && generation === connectionGeneration) signal({type:'watch',classroomId:classroom.id,media:selection,videoPaused:document.hidden,...(callScreen && {directOnly:true})});
+    };
+    connection.onopen = requestWatch;
+    let connected = false;
+    later(() => {
+      if (generation === connectionGeneration && socket === connection && !connected &&
+          peer?.connectionState !== 'connected') failWatch('连接超时，请检查网络');
+    }, 22000);
     connection.onmessage = (event) => {
       processing = processing.then(async () => {
         if (disposed || generation !== connectionGeneration) return;
@@ -319,10 +405,12 @@ export function mountClassroom(classroom, notify) {
           const currentPeer = new RTCPeerConnection({ iceServers: message.iceServers });
           peer = currentPeer;
           publishRoute('connecting');
-          bindViewingPeer(currentPeer);
+          bindViewingPeer(currentPeer, () => { connected = true; });
           updateVisibility();
         } else if (message.type === 'watch-extra' || (message.type === 'signal' && message.extraId)) {
           await extra.handle(message);
+        } else if (message.type === 'watch-network' && message.watchId === watchId) {
+          networkChanged();
         } else if (message.type === 'watch-probe' || (message.type === 'signal' && message.probeId && message.probeId !== activeProbeId)) {
           await directProbe.handle(message);
         } else if (message.type === 'signal' && peer && message.watchId === watchId) {
@@ -365,15 +453,36 @@ export function mountClassroom(classroom, notify) {
           microphoneSource.value = currentSource;
           microphoneSource.hidden = !microphoneSelect.checked || !message.microphoneAllowed || !Array.isArray(message.microphones);
           microphoneSource.disabled = microphoneSource.hidden || !!pendingMicrophone;
-          $('#media-permission-status').textContent=[!message.cameraAllowed&&'摄像头未授权',!message.microphoneAllowed&&'麦克风未授权'].filter(Boolean).join(' · ');
+          updateSettingsSummary();
+        } else if (message.type === 'watch-source-error' && message.watchId === watchId && !callScreen) {
+          showSourceError(message);
+          if (message.extraId) extraErrorSource = message.source;
+          if (message.fallback === 'screen') {
+            preferredMain = undefined;
+            activeSource = selection.source = 'screen';
+            setSource('screen');
+            selection.quality = qualitySelect.value;
+            signal({type:'quality',watchId,quality:selection.quality});
+          } else if (!message.extraId && message.reason === 'device-ended' && message.source === activeSource) {
+            primaryVideoEnded = true;
+            applyLayout();
+            takeOverSecondary();
+          }
         } else if (message.type === 'microphone-result' && message.watchId === watchId && pendingMicrophone?.requestId === message.requestId) {
           finishMicrophoneSwitch(message.ok);
+          if (!message.ok && message.reconnect === true) {
+            notify('麦克风切换超时，正在恢复原来的来源。',true);
+            recoverSingle();
+          }
         } else if (message.type === 'server-protection') {
           protectionLevel = message.level;
-          qualityStatus.textContent = protectionLevel === 'normal' ? '服务器负载已恢复，正在恢复所选画质' : '服务器负载较高，已临时切换为流畅画质';
+          if (relayQuality === null) qualityStatus.textContent = protectionLevel === 'normal' ? '服务器负载已恢复，正在恢复所选画质' : '服务器负载较高，已临时切换为流畅画质';
+        } else if (message.type === 'watch-relay-quality' && message.watchId === watchId && !callScreen) {
+          setRelayQuality(message.level);
+          qualityStatus.textContent = relayQuality === null ? qualityRestoredText()
+            : `中继${relayQualityLabels[relayQuality]}，恢复直连后应用原画质`;
         } else if (message.type === 'quality-result' && message.watchId === watchId) {
-          qualityStatus.textContent = message.ok ? `已应用：${qualityNames[message.quality]}${activeSource === 'camera' ? ' · 目标 30 帧/秒' : ' · 文字清晰优先'}` : '画质切换失败，请重试；原画面保持连接。';
-          if (message.ok && protectionLevel !== 'normal') qualityStatus.textContent = '服务器负载较高，已临时切换为流畅画质';
+          if (relayQuality === null) qualityStatus.textContent = message.ok ? qualityRestoredText(message.quality) : '画质切换失败，请重试；原画面保持连接。';
         } else if (message.type === 'watch-end') {
           if (message.watchId !== watchId) return;
           if (callScreen) return problem(message.message);
@@ -383,15 +492,16 @@ export function mountClassroom(classroom, notify) {
             return recoverSingle();
           }
           if (message.failure === 'connection' && hadDirect) return recoverSingle();
-          releasePeer();
-          problem(message.message ?? '观看已结束');
+          failWatch(message.message ?? '观看已结束');
         } else if (message.type === 'error') {
-          problem(message.message);
+          if (!watchId) failWatch(message.message);
+          else problem(message.message);
         }
       }).catch((error) => { if (!disposed&&generation===connectionGeneration) problem('连接失败：'+error.message); });
     };
-    connection.onclose = () => { if (!disposed && generation === connectionGeneration) { releasePeer(); problem('连接已关闭，请检查网络与权限'); } };
+    connection.onclose = () => { if (!disposed && generation === connectionGeneration) failWatch('连接已关闭，请检查网络与权限'); };
     connection.onerror = () => { if (!disposed && generation === connectionGeneration) problem('连接失败，请检查网络与登录状态'); };
+    if (reuse) requestWatch();
   }
   function updateCallScreen() {
     const track = video.srcObject?.getVideoTracks()[0];
@@ -440,6 +550,8 @@ export function mountClassroom(classroom, notify) {
       audioPlayers.microphone.muted=true;
       microphoneSource.hidden = microphoneSource.disabled = true;
       microphoneStatus.textContent = '';
+      sourceErrors.delete('microphone');
+      sourceStatus.textContent = [...sourceErrors.values()].join(' · ');
     }
     changeTimer=setTimeout(()=>{
       changeTimer=null;
@@ -448,8 +560,9 @@ export function mountClassroom(classroom, notify) {
     },240);
   }
   function selectVideo(value) {
-    if (dual) return moveMain(value);
-    if (source !== value) {
+    if (dual && !primaryVideoEnded) return moveMain(value);
+    if (dual && value === mainSource()) return;
+    if (source !== value || primaryVideoEnded) {
       preferredMain = value;
       setSource(value);
       changeMedia();
@@ -463,22 +576,32 @@ export function mountClassroom(classroom, notify) {
   };
   dualSelect.onchange = () => {
     try { localStorage.setItem('classroom-dual-view', String(dualSelect.checked)); } catch {}
-    if (!dualSelect.checked) extra.restart();
-    else if (lastRoute === 'direct') publishRoute(lastRoute);
+    if (!dualSelect.checked) {
+      clearExtraError();
+      if (!primaryVideoEnded) extra.restart();
+    } else if (lastRoute === 'direct') publishRoute(lastRoute);
   };
   function finishMicrophoneSwitch(ok) {
     if (ok) {
+      sourceErrors.delete('microphone');
+      sourceStatus.textContent = [...sourceErrors.values()].join(' · ');
       microphoneId = pendingMicrophone.requested;
       selection.microphoneId = microphoneId;
     }
     pendingMicrophone = undefined;
     microphoneSource.value = microphoneId;
     microphoneSource.disabled = microphoneSource.hidden;
+    updateSettingsSummary();
     if (microphoneSelect.checked) microphoneStatus.textContent = ok ? '已切换麦克风。' : '麦克风切换失败，请检查设备后重试。';
   }
   microphoneSource.onchange = () => {
     const requested = microphoneSource.value;
     if (!microphoneSelect.checked || changeTimer) { microphoneId = requested; return; }
+    if (sourceErrors.has('microphone') && !audioPlayers.microphone.srcObject) {
+      microphoneId = requested;
+      changeMedia();
+      return;
+    }
     if (peer?.connectionState !== 'connected' || !audioPlayers.microphone.srcObject) {
       microphoneSource.value = microphoneId;
       microphoneStatus.textContent = '请等教室麦克风连接后再切换。';
@@ -491,8 +614,15 @@ export function mountClassroom(classroom, notify) {
     signal({type:'watch-microphone', watchId, requestId, microphoneId:requested});
     later(() => { if (pendingMicrophone?.requestId === requestId) finishMicrophoneSwitch(false); }, 15_000);
   };
-  systemSelect.onchange=microphoneSelect.onchange=changeMedia;
+  systemSelect.onchange=changeMedia;
+  microphoneSelect.onchange=()=>{
+    if (microphoneSelect.checked) settings.open=true;
+    changeMedia();
+    updateSettingsSummary();
+  };
   qualitySelect.onchange = () => {
+    if (relayQuality !== null) return;
+    updateSettingsSummary();
     try { localStorage.setItem(`classroom-quality-${source}`, qualitySelect.value); } catch { /* 存储不可用时仍可本次切换。 */ }
     if (changeTimer) return;
     if (!watchId || socket?.readyState !== WebSocket.OPEN) { qualityStatus.textContent = '连接后使用此画质'; return; }
@@ -531,10 +661,12 @@ export function mountClassroom(classroom, notify) {
       if (disposed || !row.isConnected) return;
       try {
         const result = await api(`/messages/${message.id}`);
-        if (disposed) return;
+        if (disposed || !row.isConnected) return;
         status.textContent = messageStatus(kind, result.message.status);
-        if (['played', 'failed', 'unknown'].includes(result.message.status) || (kind === 'text' && result.message.status === 'received')) return;
-        later(poll, result.message.status === 'received' ? 5000 : 1500);
+        const state = result.message.status;
+        if (['played', 'failed'].includes(state) || (kind === 'text' && state === 'received')) return;
+        // A reconnect can deliver an acknowledgement after the initial timeout.
+        later(poll, state === 'unknown' ? 30_000 : state === 'received' ? 5000 : 1500);
       } catch (error) {
         if (!disposed) {
           status.textContent = `状态查询中断，${error.message}`;
@@ -544,76 +676,7 @@ export function mountClassroom(classroom, notify) {
     }
     later(poll, 500);
   }
-  document.querySelector('#text-message').onsubmit = async (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const button = event.target.querySelector('button');
-    button.disabled = true;
-    try {
-      const text = new FormData(event.target).get('text');
-      const result = await api(`/classrooms/${classroom.id}/messages`, { clientMessageId: crypto.randomUUID(), text });
-      if (!disposed) { showMessage(result.message, 'text',text); if(event.target.elements.text.value===text)event.target.reset(); }
-    } catch (error) { notify(error.message, true); }
-    finally { button.disabled = false; }
-  };
-
-  function stopMicrophone() {
-    if(!disposed)$('#text-tab').disabled=$('#image-tab').disabled=false;
-    clearInterval(recordingTimer);
-    microphone?.getTracks().forEach((track) => track.stop());
-    microphone = null;
-  }
-  recordButton.onclick = async () => {
-    if (recorder?.state === 'recording') { recorder.stop(); return; }
-    recordButton.disabled = true;
-    $('#text-tab').disabled=$('#image-tab').disabled=true;
-    preview.pause();
-    try {
-      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('此浏览器暂不支持录音，请使用支持录音的浏览器并通过 HTTPS 访问。');
-      microphone = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      if (disposed) { stopMicrophone(); return; }
-      const mimeType = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((type) => MediaRecorder.isTypeSupported(type));
-      if (!mimeType) throw new Error('此浏览器没有受支持的录音格式');
-      recorder = new MediaRecorder(microphone, { mimeType, audioBitsPerSecond: 64000 });
-      const chunks = [];
-      voice = null;
-      sendVoice.disabled = true;
-      preview.hidden = true;
-      recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
-      recorder.onstop = () => {
-        stopMicrophone();
-        if (disposed) return;
-        voice = new Blob(chunks, { type: mimeType.split(';')[0] });
-        if (previewUrl) URL.revokeObjectURL(previewUrl);
-        previewUrl = URL.createObjectURL(voice);
-        preview.src = previewUrl;
-        preview.hidden = false;
-        sendVoice.disabled = voice.size === 0 || voice.size > 5 * 1024 * 1024;
-        recordButton.textContent = '重新录音';
-      };
-      recorder.onerror = () => { stopMicrophone(); if (!disposed) { recordButton.textContent = '重新录音'; notify('录音中断，请重新录制。', true); } };
-      recorder.start();
-      recordingStart = performance.now();
-      durationLabel.textContent = '00:00';
-      recordButton.textContent = '停止录音';
-      recordingTimer = setInterval(() => {
-        const seconds = Math.floor((performance.now() - recordingStart) / 1000);
-        durationLabel.textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-        if (seconds >= 60 && recorder.state === 'recording') recorder.stop();
-      }, 250);
-    } catch (error) { stopMicrophone(); notify(error.message, true); }
-    finally { recordButton.disabled = false; }
-  };
-  sendVoice.onclick = async () => {
-    if (!voice) return;
-    recordButton.disabled=true;preview.pause();
-    sendVoice.disabled = true;
-    try {
-      const result = await api(`/classrooms/${classroom.id}/messages/voice`, voice, { headers: { 'X-Message-Id': crypto.randomUUID() } });
-      if (!disposed) { showMessage(result.message, 'voice'); voice = null; preview.hidden = true; }
-    } catch (error) { notify(`${error.message}。网络中断时结果可能未确认，请检查后决定是否重发。`, true); }
-    finally { if (!disposed) {sendVoice.disabled = !voice;recordButton.disabled=false;} }
-  };
+  const disposeComposer = mountMessageComposer(classroom.id, notify, showMessage, draft);
   async function sampleVideo() {
     const currentPeer=peer;
     try {
@@ -621,7 +684,7 @@ export function mountClassroom(classroom, notify) {
         const stats = await currentPeer.getStats();
         if (peer === currentPeer && !disposed && peer.connectionState==='connected') {
           const route = selectedRoute(stats);
-          publishRoute(route);
+          publishRoute(route,route === 'direct' ? directFamily(stats) : undefined);
           if (watchMode === 'call-screen') return;
           if (!document.hidden) directProbe.observe(route, watchId);
           const inbound = [...stats.values()].find((entry) => entry.type === 'inbound-rtp' && entry.kind === 'video');
@@ -668,14 +731,14 @@ export function mountClassroom(classroom, notify) {
   };
   const disposeImages = mountImageMessage(classroom.id, {onSent:message => showMessage(message, 'image'), notify});
   const disposeCall = mountClassroomCall(classroom.id, setVideoCallRoute);
-  window.addEventListener('online', networkChanged);
+  const stopNetwork = listenNetwork(networkChanged);
   document.addEventListener('visibilitychange', updateVisibility);
-  navigator.connection?.addEventListener('change', networkChanged);
   connect();
   return () => {
     disposed = true;
     disposeImages();
     disposeCall();
+    controls.dispose();
     video.removeEventListener('loadeddata', clearReconnectingFrame);
     for (const event of pictureEvents) {
       video.removeEventListener(event, updateCaptureButton);
@@ -683,15 +746,157 @@ export function mountClassroom(classroom, notify) {
     }
     clearTimeout(changeTimer);
     connectionGeneration++;
-    window.removeEventListener('online', networkChanged);
+    stopNetwork();
     document.removeEventListener('visibilitychange', updateVisibility);
-    navigator.connection?.removeEventListener('change', networkChanged);
     socket?.close();
     releasePeer();
-    if (recorder?.state === 'recording') recorder.stop();
-    stopMicrophone();
-    preview.pause();
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    disposeComposer();
     for (const timer of timers) clearTimeout(timer);
+  };
+}
+
+export function mountMessageComposer(classroomId, notify, showMessage, draft = {}) {
+  const form = $('#text-message');
+  const recordButton = $('#record-voice');
+  const sendVoice = $('#send-voice');
+  const preview = $('#voice-preview');
+  const durationLabel = $('#record-duration');
+  const tabs = [$('#toggle-notes'), $('#text-tab'), $('#image-tab')];
+  const path = `/classrooms/${classroomId}/messages`;
+  let disposed = false, recording, voice, previewUrl;
+
+  // A response may arrive after switching away and back to this classroom.
+  draft.delivered = (message, text, playChime) => {
+    showMessage(message, 'text', text);
+    if (form.elements.text.value === text && form.elements.playChime.checked === playChime) form.reset();
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    const button = form.querySelector('button');
+    if (button.disabled || disposed) return;
+    const text = form.elements.text.value;
+    const playChime = form.elements.playChime.checked;
+    button.disabled = true;
+    try {
+      if (!draft.pending || draft.pending.text !== text || draft.pending.playChime !== playChime) {
+        draft.pending = {clientMessageId:messageId(), text, playChime};
+      }
+      const pending = draft.pending;
+      const result = await api(path, pending);
+      if (draft.pending !== pending) return;
+      draft.pending = null;
+      if (draft.text === text && draft.playChime === playChime) {
+        draft.text = '';
+        draft.playChime = false;
+      }
+      draft.delivered?.(result.message, text, playChime);
+    } catch (error) {
+      if (!disposed) notify(error.message, true);
+    } finally { button.disabled = false; }
+  };
+
+  function clearVoice() {
+    voice = null;
+    sendVoice.disabled = true;
+    preview.pause();
+    preview.hidden = true;
+    preview.removeAttribute('src');
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+  }
+  function release(session) {
+    clearInterval(session.timer);
+    session.stream?.getTracks().forEach(track => track.stop());
+    if (session !== recording) return;
+    recording = null;
+    for (const tab of tabs) tab.disabled = false;
+    recordButton.disabled = false;
+    recordButton.textContent = '重新录音';
+  }
+  function stop(session) {
+    if (session !== recording || session.recorder?.state !== 'recording') return;
+    // Wait for the final data and stop events before accepting a new recording.
+    recordButton.disabled = true;
+    session.recorder.stop();
+  }
+  recordButton.onclick = async () => {
+    if (disposed || recordButton.disabled) return;
+    if (recording) return stop(recording);
+    const session = recording = {};
+    recordButton.disabled = true;
+    for (const tab of tabs) tab.disabled = true;
+    preview.pause();
+    sendVoice.disabled = true;
+    try {
+      const id = messageId();
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('此浏览器暂不支持录音，请使用支持录音的浏览器并通过 HTTPS 访问。');
+      session.stream = await navigator.mediaDevices.getUserMedia({audio:true, video:false});
+      if (disposed) return release(session);
+      const mimeType = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find(type => MediaRecorder.isTypeSupported(type));
+      if (!mimeType) throw new Error('此浏览器没有受支持的录音格式');
+      const recorder = session.recorder = new MediaRecorder(session.stream, {mimeType, audioBitsPerSecond:64000});
+      const chunks = [];
+      recorder.ondataavailable = event => {
+        if (recording === session && event.data.size) chunks.push(event.data);
+      };
+      const interrupted = () => {
+        if (recording !== session) return;
+        release(session);
+        notify('录音中断，请重新录制。', true);
+      };
+      recorder.onerror = interrupted;
+      for (const track of session.stream.getAudioTracks()) track.addEventListener('ended', interrupted, {once:true});
+      recorder.onstop = () => {
+        if (recording !== session) return;
+        release(session);
+        const blob = new Blob(chunks, {type:mimeType.split(';')[0]});
+        if (!blob.size || blob.size > 5 * 1024 * 1024) return notify('录音为空或超过 5 MB，请重新录制。', true);
+        voice = {blob, id};
+        previewUrl = URL.createObjectURL(blob);
+        preview.src = previewUrl;
+        preview.hidden = sendVoice.disabled = false;
+      };
+      recorder.start();
+      clearVoice();
+      durationLabel.textContent = '00:00';
+      const start = performance.now();
+      recordButton.textContent = '停止录音';
+      recordButton.disabled = false;
+      session.timer = setInterval(() => {
+        if (recording !== session) return;
+        const seconds = Math.floor((performance.now() - start) / 1000);
+        durationLabel.textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+        if (seconds >= 60) stop(session);
+      }, 250);
+    } catch (error) {
+      release(session);
+      sendVoice.disabled = !voice;
+      if (!disposed) notify(error.message, true);
+    }
+  };
+  sendVoice.onclick = async () => {
+    if (disposed || !voice || sendVoice.disabled) return;
+    recordButton.disabled = sendVoice.disabled = true;
+    preview.pause();
+    try {
+      const result = await api(path + '/voice', voice.blob, {headers:{'X-Message-Id':voice.id}});
+      if (!disposed) { clearVoice(); showMessage(result.message, 'voice'); }
+    } catch (error) {
+      if (!disposed) notify(`${error.message}。可重试发送同一段录音。`, true);
+    } finally {
+      if (!disposed) { sendVoice.disabled = !voice; recordButton.disabled = false; }
+    }
+  };
+  return () => {
+    disposed = true;
+    draft.delivered = null;
+    if (recording) {
+      const session = recording;
+      recording = null;
+      if (session.recorder?.state === 'recording') session.recorder.stop();
+      release(session);
+    }
+    clearVoice();
   };
 }

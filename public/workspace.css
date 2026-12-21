@@ -165,7 +165,7 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
 .video-surface[data-small-top]{--small-bottom:auto;--small-top:var(--small-inset)}
 .video-surface[data-small-dragging]{--small-top:var(--drag-top);--small-right:auto;--small-bottom:auto;--small-left:var(--drag-left)}
 #extra-video,#reconnecting-frame{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
-.video-surface:not([data-dual]) #extra-video{visibility:hidden}
+.video-surface:not([data-dual],[data-extra-main]) #extra-video,.video-surface[data-extra-only] #screen-video{visibility:hidden}
 .video-surface:is([data-dual],[data-call-screen]) #fullscreen{inset:10px 12px auto auto}
 .video-surface:is([data-dual],[data-call-screen])[data-small-top]:not([data-small-left]) #fullscreen{inset:auto 12px 10px auto}
 .video-surface[data-dual]:not([data-extra-main]) #extra-video,.video-surface[data-extra-main] #screen-video,
@@ -198,6 +198,7 @@ dialog button[aria-label=关闭]{background:#edf3f2;color:var(--ink);padding:5px
 .write textarea{display:block;border:none;outline:0;resize:vertical}
 .write:focus-within{border-color:var(--green);box-shadow:0 0 0 2px var(--mint)}
 #counter{display:block;text-align:right;margin-right:14px}
+#text-message .checkbox-label{margin:10px 0}
 #text-message button,#send-voice,#voice-preview{width:100%;overflow-wrap:anywhere}
 #voice-preview,#voice-pane p{margin-top:15px}
 #image-pane{margin-top:16px}

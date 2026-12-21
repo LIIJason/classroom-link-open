@@ -1,4 +1,4 @@
-import {api} from './api.js';
+import {api, messageId} from './api.js';
 
 const IMAGE_BYTES_LIMIT = 5 * 1024 * 1024;
 
@@ -109,7 +109,7 @@ export function mountImageMessage(classroomId, {onSent, notify}) {
     try {
       const blob = await prepareImage(file);
       if (disposed || version !== revision) return;
-      selected = {blob, id:crypto.randomUUID()};
+      selected = {blob, id:messageId()};
       previewUrl = URL.createObjectURL(blob);
       preview.src = previewUrl;
       selection.hidden = false;

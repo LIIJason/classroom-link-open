@@ -1,6 +1,21 @@
-export function bindSmallVideoDrag(surface, button, swap) {
+export function bindSmallVideoDrag(surface, button, swapSources) {
   let drag;
   let suppressClick = false;
+  function swap() {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return swapSources();
+    const frames = [...surface.querySelectorAll('video')].filter(video =>
+      !video.hidden && getComputedStyle(video).visibility === 'visible'
+    ).map(video => [video, video.getBoundingClientRect()]);
+    swapSources();
+    for (const [video, from] of frames) {
+      const to = video.getBoundingClientRect();
+      if (!to.width || !to.height || from.width === to.width) continue;
+      video.animate([
+        {transformOrigin:'top left',transform:`translate(${from.left-to.left}px,${from.top-to.top}px) scale(${from.width/to.width},${from.height/to.height})`},
+        {transformOrigin:'top left',transform:'none'}
+      ], {duration:210,easing:'cubic-bezier(.2,.8,.2,1)'});
+    }
+  }
 
   function reset() {
     const pointerId = drag?.id;

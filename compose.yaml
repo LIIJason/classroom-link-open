@@ -11,7 +11,7 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请设置管理员密码}
       TURN_SECRET: ${TURN_SECRET:?请设置TURN共享密钥}
       TURN_URLS: turn:${TURN_PUBLIC_IP:?请设置服务器公网IP}:3478?transport=udp,turn:${TURN_PUBLIC_IP}:3478?transport=tcp
-      STUN_URL: stun:${TURN_PUBLIC_IP}:3478
+      STUN_URL: "${STUN_URL:-stun:${TURN_PUBLIC_IP}:3478}"
       TRUST_PROXY: "1"
       REGISTRATION_VERIFICATION: ${REGISTRATION_VERIFICATION:-off}
       TURNSTILE_REGION: ${TURNSTILE_REGION:-global}

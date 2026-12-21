@@ -53,10 +53,9 @@ export async function mountClassroomMemberships({classroomId,section,shell,escap
           : '<div class="class-device-row"><strong>待绑定</strong></div><p>在一体机上生成绑定二维码，扫码后选择这个已有班级。</p>'}
       </section>
       <section class="panel"><div class="between"><h2>媒体共享</h2><button class="secondary" data-action="classroom-media"
-        data-id="${escape(data.room.id)}" data-name="${escape(data.room.name)}" data-camera="${data.room.shareCamera??''}"
-        data-microphone="${data.room.shareMicrophone??''}" data-allow-calls="${data.room.allowCalls===1}">媒体共享</button></div>
-        <div class="settings-row"><strong>教室摄像头</strong>${mediaLabel(data.room.shareCamera!==0)}</div>
-        <div class="settings-row"><strong>教室麦克风</strong>${mediaLabel(data.room.shareMicrophone!==0)}</div>
+        data-id="${escape(data.room.id)}" data-name="${escape(data.room.name)}"
+        data-allow-calls="${data.room.allowCalls===1}">通话设置</button></div>
+        <p>一体机完成部署授权后，获班级授权的老师可按需使用摄像头和麦克风。实际采集须获得 Windows 访问许可。</p>
         <div class="settings-row"><strong>班级通话</strong>${mediaLabel(data.room.allowCalls===1)}</div>
       </section></div><div>
         <section class="panel"><h2>老师加入申请</h2><p>${data.requests.length ? '待审批 '+data.requests.length+' 条。' : '暂无待审批申请。'}</p>

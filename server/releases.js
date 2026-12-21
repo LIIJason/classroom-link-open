@@ -11,7 +11,7 @@ import {HttpError,requireRole} from './auth.js';
 import {recordAudit} from './platform.js';
 import {transaction} from './database.js';
 import {reportFor} from './diagnostics.js';
-import {readyForPilot,releaseProgress} from './release-progress.js';
+import {readyForPilot,releaseProgress,validAttemptId} from './release-progress.js';
 
 const defaultWindow={startHour:20,endHour:6};
 
@@ -136,7 +136,8 @@ export function releasesRoutes(db,options,hub){
       if(!selected&&!device.offeredAt)return [];
       const report=reportFor(db,device.id),online=hub.isOnline(device.id);
       const {status,error}=releaseProgress(release,device,report,online);
-      const permissionsMatch=device.priorCamera!=null&&device.priorMicrophone!=null&&report?.version===version
+      const permissionsMatch=device.priorCamera!=null&&device.priorMicrophone!=null&&report?.version===version &&
+        report.cameraAllowed!=null && report.microphoneAllowed!=null
         ? Number(report.cameraAllowed)===device.priorCamera&&Number(report.microphoneAllowed)===device.priorMicrophone : null;
       return [{...device,selected,online,status,error,permissionsMatch,currentVersion:report?.version??null,lastReport:report?.receivedAt??null}];
     });
@@ -150,6 +151,8 @@ export function releasesRoutes(db,options,hub){
     response.json({ok:true});
   });
   router.post('/devices/update-installing',async(request,response)=>{
+    const {attemptId}=request.body;
+    if(attemptId!==undefined && !validAttemptId(attemptId))throw new HttpError(400,'安装尝试标识无效');
     const releases=await list();
     const device=authenticatedDevice(db,request),version=request.body.version;
     if(!validVersion(version))throw new HttpError(400,'更新版本无效');
@@ -162,15 +165,20 @@ export function releasesRoutes(db,options,hub){
     const release=releases.find(item=>item.release.version===version)?.release;
     const report=reportFor(db,device.id);
     if(!release||!readyForPilot(release,report))throw new HttpError(409,'设备尚不满足安装条件');
+    const hasPermissions=report && !report.stale && report.microphoneAllowed!=null && report.cameraAllowed!=null;
     const now=Date.now();
     transaction(db,()=>{
-      db.prepare(`INSERT INTO release_device_steps(version,device_id,downloaded_at,installing_at,prior_microphone,prior_camera)
-        VALUES(?,?,?,?,?,?) ON CONFLICT(version,device_id) DO UPDATE SET installing_at=excluded.installing_at,confirmed_at=NULL,
+      if(attemptId && db.prepare(`SELECT 1 FROM release_cancelled_attempts
+        WHERE version=? AND device_id=? AND attempt_id=?`).get(version,device.id,attemptId)){
+        throw new HttpError(409,'本次安装已取消，请重新检查更新');
+      }
+      db.prepare(`INSERT INTO release_device_steps(version,device_id,downloaded_at,installing_at,attempt_id,prior_microphone,prior_camera)
+        VALUES(?,?,?,?,?,?,?) ON CONFLICT(version,device_id) DO UPDATE SET installing_at=excluded.installing_at,confirmed_at=NULL,attempt_id=excluded.attempt_id,
         prior_microphone=excluded.prior_microphone,prior_camera=excluded.prior_camera`)
-        .run(version,device.id,now,now,report&&!report.stale?Number(report.microphoneAllowed):null,report&&!report.stale?Number(report.cameraAllowed):null);
+        .run(version,device.id,now,now,attemptId??null,hasPermissions?Number(report.microphoneAllowed):null,hasPermissions?Number(report.cameraAllowed):null);
       db.prepare(`INSERT OR REPLACE INTO release_device_results VALUES (?,?,'installing','none',0)`).run(version,device.id);
     });
-    response.json({ok:true});
+    response.json({ok:true,installingAt:now});
   });
   router.get('/devices/update',(request,response,next)=>{
     Promise.resolve().then(async()=>{

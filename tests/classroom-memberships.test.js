@@ -63,7 +63,8 @@ test('加入班级必须使用有效邀请，生成和作废仅限班主任',asy
   expect(await other('/classroom-transfers/'+invitation.id+'/decision',{action:'accept'}),200);
   expect(await joinClassroom(owner,latest),410);
   const afterTransfer=await createClassroomInvitation(other,path);
-  expect(await other('/classrooms/'+classroomId+'/manage',{action:'delete',confirmName:'二维码测试班'}),200);
+  const {revision}=expect(await other('/classrooms/'+classroomId+'/impact'),200);
+  expect(await other('/classrooms/'+classroomId+'/manage',{action:'delete',confirmName:'二维码测试班',revision}),200);
   expect(await other('/classrooms/'+classroomId+'/manage',{action:'restore'}),200);
   expect(await joinClassroom(owner,afterTransfer),410);
   assert.deepEqual(expect(await other(path),200).requests,[]);
@@ -163,13 +164,66 @@ test('首版拒绝旧设备协议和旧学校入口，平台仍可运维且无�
   expect(await platform('/classrooms'),403);
 });
 
+test('首次请求失败不锁地址，未确认配对可离线放弃，确认丢包仍可找回绑定',async()=>{
+  let settings={},response;
+  const operate=pairing.createPairing({
+    getSettings:()=>settings,saveSettings:next=>{settings=next;},
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+    request:async()=>{if(!response)throw new Error('offline');return {protocol,status:response};},
+    onBound:()=>{},
+  });
+  await assert.rejects(operate('start'),/平台地址/);
+  settings.serverUrl='https://example.test';
+  await assert.rejects(operate('start'),/offline/);
+  assert.equal(settings.pairing,undefined);
+  response='waiting';
+  await operate('start');
+  response=null;
+  await assert.rejects(operate('status'),/offline/);
+  await operate('discard');
+  assert.equal(settings.pairing,undefined);
+  response='waiting';
+  await operate('start');
+  response=null;
+  await assert.rejects(operate('confirm',{teacherId:'test'}),/offline/);
+  await assert.rejects(operate('discard'),/核实绑定结果/);
+  response='bound';
+  await operate('status');
+  assert.ok(settings.encryptedToken);
+  assert.equal(settings.pairingConfirmPending,undefined);
+});
+
+test('升级前的配对不能离线丢弃，联网确认后找回原凭据',async()=>{
+  const proof=secret();
+  const stored=Buffer.from(JSON.stringify({proof,code:secret()})).toString('base64');
+  let settings={serverUrl:'https://example.test',pairing:stored},online=false;
+  const operate=pairing.createPairing({
+    getSettings:()=>settings,saveSettings:value=>{settings=value;},
+    safeStorage:{isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()},
+    request:async(path,body)=>{
+      assert.equal(body.proof,proof);
+      if(!online) throw new Error('offline');
+      return {protocol,status:'bound'};
+    },
+    onBound:()=>{},
+  });
+  await assert.rejects(operate('status'),/offline/);
+  assert.deepEqual(pairing.pairingRecovery(settings),{pending:true,canDiscard:false});
+  await assert.rejects(operate('discard'),/核实绑定结果/);
+  assert.equal(settings.pairing,stored);
+  online=true;
+  await operate('status');
+  assert.equal(Buffer.from(settings.encryptedToken,'base64').toString(),proof);
+  assert.equal(pairing.pairingRecovery(settings).pending,false);
+});
+
 test('首版学生端拒绝没有首版协议标记的服务端应答', async () => {
   const safeStorage = {
     isEncryptionAvailable: () => true,
     encryptString: value => Buffer.from(value),
     decryptString: value => value.toString(),
   };
-  let settings = {};
+  let settings = {serverUrl:'https://example.test'};
   const operate = pairing.createPairing({
     getSettings: () => settings,
     saveSettings: next => { settings = next; },
@@ -218,8 +272,8 @@ test('班主任可换机、解除绑定和撤销科任老师授权，科任老�
   expect(await owner.account(classPath+'/unbind-device',{deviceId:'stale-device'}),409);
   expect(await owner.account(classPath+'/unbind-device',{deviceId:rebound.id}),200);
   expect(await deviceApi(rebound.token,'me'),401);
-  const {name}=expect(await owner.account(classPath+'/impact'),200);
-  expect(await owner.account(classPath+'/manage',{action:'delete',confirmName:name}),200);
+  const {name,revision}=expect(await owner.account(classPath+'/impact'),200);
+  expect(await owner.account(classPath+'/manage',{action:'delete',confirmName:name,revision}),200);
   assert.equal(expect(await owner.account('/classrooms/deleted'),200).classrooms[0].id,room.id);
   expect(await owner.account(classPath+'/manage',{action:'restore'}),200);
   assert.equal(expect(await owner.account('/classrooms'),200).classrooms[0].deviceId,null);
@@ -384,7 +438,7 @@ test('Windows 学生端和手机视口完成注册、扫码、确认、加入及
   assert.equal(application.database.prepare('SELECT count(*) AS total FROM devices').get().total,0);
   await control.getByText(/browser-first-teacher申请绑定「浏览器测试一班」/).waitFor();
   await control.getByRole('button',{name:'确认绑定'}).click();
-  await control.getByText('设备已绑定，可以关闭窗口，软件继续运行。').waitFor();
+  await control.getByRole('button',{name:'验证班主任身份'}).waitFor();
   await owner.getByRole('link',{name:'老师与邀请'}).click();
   await owner.getByRole('heading',{name:'老师加入申请'}).waitFor();
   const route = await owner.evaluate(()=>location.hash);

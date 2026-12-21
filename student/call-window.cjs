@@ -61,11 +61,14 @@ function createStudentCalls({ send, sendToWindow, canUse, onState }) {
         if (call.capturing) return;
         if (!canUse(mode)) return close(true,'media');
         call.capturing = true;
-        send({type:'call-accept',callId:id});
+        send({type:'call-accept',callId:id,directProbe:true});
         onState();
         break;
+      case 'call-probe':
+        send({type:'call-probe',callId:id,probeId:message.probeId,action:message.action,reason:message.reason});
+        break;
       case 'call-signal':
-        send({type:'call-signal',callId:id,description:message.description,candidate:message.candidate});
+        send({type:'call-signal',callId:id,probeId:message.probeId,description:message.description,candidate:message.candidate});
         break;
       case 'call-connected':
         call.connected = true;
@@ -93,7 +96,7 @@ function createStudentCalls({ send, sendToWindow, canUse, onState }) {
       if (!active || message.callId !== active.id) return;
       if (message.type === 'call-end') close();
       if (message.type === 'call-pulse') renew(active);
-      if (message.type === 'call-signal') sendToWindow(active.window,'student-call-message',message);
+      if (message.type === 'call-signal' || message.type === 'call-probe') sendToWindow(active.window,'student-call-message',message);
     },
     allows(contents, mediaType) {
       return !!active && contents === active.window.webContents && canUse(active.mode) &&

@@ -75,15 +75,20 @@ export function assertEmailAvailable(database,email,userId='') {
   }
 }
 
-export function sessionUser(database, request) {
+export function sessionHash(request) {
   const token = request.headers.cookie?.split(';').map((entry) => entry.trim()).find((entry) => entry.startsWith('classroom_session='))?.slice(18);
-  if (!token) return null;
+  return token ? hashToken(token) : null;
+}
+
+export function sessionUser(database, request) {
+  const hash = sessionHash(request);
+  if (!hash) return null;
   return database.prepare(`
     SELECT u.id, COALESCE(e.email,u.username) AS username, u.name, u.role
     FROM sessions x JOIN users u ON u.id = x.user_id LEFT JOIN administrator_emails e ON e.user_id=u.id
     WHERE x.token_hash = ? AND x.expires_at > ? AND u.active = 1
     AND u.role IN ('platform_admin','teacher')
-  `).get(hashToken(token), Date.now()) ?? null;
+  `).get(hash, Date.now()) ?? null;
 }
 
 export function requireRole(request, ...roles) {

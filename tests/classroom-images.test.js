@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {_electron, chromium, devices} from 'playwright';
-import { bindStudent, setup } from './helpers.js';
+import { bindStudent, setup, seedMediaConsent } from './helpers.js';
 
 async function until(check) {
   for (let i = 0; i < 150; i++) {
@@ -21,15 +21,25 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   const admin=await teacher('classroom-image-owner');
   const env={...process.env,CLASSROOM_SERVER:origin};
   delete env.ELECTRON_RUN_AS_NODE;
+  const profile=resolve('.data/qa','classroom-images-'+randomUUID());
+  await seedMediaConsent(profile);
   const student=await _electron.launch({
-    args:[resolve('.'),`--classroom-data=${resolve('.data/qa','classroom-images-'+randomUUID())}`,'--background','--use-fake-device-for-media-stream'],
+    args:[resolve('.'),`--classroom-data=${profile}`,'--background','--use-fake-device-for-media-stream'],
     env,
   });
   t.after(()=>student.close());
   t.diagnostic(`学生端 PID ${await student.evaluate(()=>process.pid)}，回环服务 ${origin}`);
+  await student.evaluate(({Tray})=>{
+    const setToolTip=Tray.prototype.setToolTip;
+    Tray.prototype.setToolTip=function(value) {
+      globalThis.sharingTestTooltip=value;
+      return setToolTip.call(this,value);
+    };
+  });
   await student.firstWindow();
   const control=await until(()=>student.windows().find(page=>page.url().endsWith('/student/index.html')));
-  await control.evaluate(()=>{
+  const watch=await until(()=>student.windows().find(page=>page.url().endsWith('/student/watch.html')));
+  await watch.evaluate(()=>{
     // Keep this test independent of the real Windows desktop and physical media devices.
     function videoStream(width, height) {
       const canvas=document.createElement('canvas');
@@ -53,7 +63,6 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   const {classroomId}=await bindStudent(control,admin,'课堂截图测试班');
   const classroom={id:classroomId};
   await until(async()=>(await admin('/classrooms')).body.classrooms[0]?.online);
-  assert.equal((await admin(`/classrooms/${classroom.id}/media-sharing`, {camera:true,microphone:false})).status,200);
   await until(()=>control.evaluate(async()=>(await window.student.command('media-permissions')).camera));
 
   const browser=await chromium.launch({channel:'msedge'});
@@ -116,12 +125,13 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   // Stay direct long enough to reach the second-stream startup gate.
   await desktop.waitForTimeout(2500);
   assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
-  assert.equal(await control.evaluate(()=>!!window.cameraRequested),false);
+  assert.equal(await watch.evaluate(()=>!!window.cameraRequested),false);
   await dual.check();
-  await until(()=>control.evaluate(()=>window.cameraRequested));
+  await until(()=>watch.evaluate(()=>window.cameraRequested));
   assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
-  await control.evaluate(()=>window.releaseCamera());
+  await watch.evaluate(()=>window.releaseCamera());
   await desktop.locator('.video-surface[data-dual][data-extra-main]').waitFor();
+  await until(()=>student.evaluate(()=>globalThis.sharingTestTooltip?.includes('共享中：屏幕、摄像头 · 1 人')));
   assert.equal(await desktop.locator('#main-video-label').textContent(),'摄像头');
   assert.deepEqual(await desktop.evaluate(()=>window.testWatchPeers[2].getConfiguration().iceServers),[]);
   assert.deepEqual(await download(),[256,144]);
@@ -129,6 +139,49 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   const smallWindow=desktop.locator('#swap-video');
   const pictureIds=()=>desktop.evaluate(()=>['screen-video','extra-video'].map(id=>document.getElementById(id).srcObject.id));
   const beforeDrag=await pictureIds();
+  const zoomTouch=await desktop.context().newCDPSession(desktop);
+  const touch=(type,...points)=>zoomTouch.send('Input.dispatchTouchEvent',{
+    type,touchPoints:points.map(([x,y],id)=>({x,y,id})),
+  });
+  const originalSize=desktop.viewportSize();
+  const pictureBounds=await surface.boundingBox();
+  const cx=pictureBounds.x+pictureBounds.width/2,cy=pictureBounds.y+pictureBounds.height/2;
+  const pinch=async()=>{
+    await touch('touchStart',[cx-36,cy],[cx+36,cy]);
+    await touch('touchMove',[cx-90,cy],[cx+90,cy]);
+    await touch('touchEnd');
+    await surface.locator('#reset-zoom').waitFor({timeout:3000});
+  };
+  await pinch();
+  const main=desktop.locator('#extra-video');
+  assert.ok((await main.boundingBox()).width>pictureBounds.width*2);
+  assert.ok((await smallWindow.boundingBox()).width<pictureBounds.width/2);
+  const startZoom=await main.boundingBox();
+  await touch('touchStart',[cx,cy]);
+  await touch('touchMove',[cx+65,cy-38]);
+  await touch('touchEnd');
+  const movedZoom=await main.boundingBox();
+  assert.ok(movedZoom.x>startZoom.x+50 && movedZoom.y<startZoom.y-25);
+  await desktop.locator('#reset-zoom').tap();
+  assert.ok(Math.abs((await main.boundingBox()).width-pictureBounds.width)<1);
+  await pinch();
+  await zoomTouch.detach();
+  // Let the portrait inactivity timer expire before rotating without any further input.
+  await desktop.waitForTimeout(4250);
+  await desktop.setViewportSize({width:844,height:390});
+  await desktop.locator('[data-layout=landscape]').waitFor();
+  assert.ok((await surface.boundingBox()).height>=389);
+  assert.ok(await desktop.locator('#reset-zoom').isHidden());
+  const currentTime=await main.evaluate(v=>v.currentTime);
+  await desktop.waitForFunction(time=>document.querySelector('#extra-video').currentTime>time,currentTime);
+  await desktop.locator('.watch-main.idle').waitFor({timeout:6000});
+  assert.equal(await desktop.locator('.stream-tools').evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+  await desktop.touchscreen.tap(410,195);
+  await desktop.locator('.watch-main:not(.idle)').waitFor();
+  assert.deepEqual(await pictureIds(),beforeDrag);
+  await desktop.setViewportSize(originalSize);
+  await desktop.locator('[data-layout=portrait]').waitFor();
+  assert.deepEqual(await pictureIds(),beforeDrag);
   const area=await surface.boundingBox();
   const start=await smallWindow.boundingBox();
   await desktop.mouse.move(start.x+start.width/2,start.y+start.height/2);
@@ -183,12 +236,12 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   await dual.check();
   assert.deepEqual(await download(),[300,160]);
   if (!turnUrl) {
-    await control.evaluate(()=>{window.cameraRequested=false;});
+    await watch.evaluate(()=>{window.cameraRequested=false;});
     await desktop.evaluate(()=>{window.forceRelayPeer=null;});
     await desktop.locator('#route[data-route="direct"]').waitFor();
-    await until(()=>control.evaluate(()=>window.cameraRequested));
+    await until(()=>watch.evaluate(()=>window.cameraRequested));
     assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
-    await control.evaluate(()=>window.releaseCamera());
+    await watch.evaluate(()=>window.releaseCamera());
     await desktop.locator('.video-surface[data-dual][data-extra-main]').waitFor();
     const primaryBeforePause=await desktop.locator('#screen-video').evaluate(video=>video.srcObject.id);
     const setHidden=hidden=>desktop.evaluate(value=>{
@@ -199,11 +252,11 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
     await desktop.locator('#swap-video').waitFor({state:'hidden'});
     assert.equal(await desktop.locator('#extra-video').evaluate(video=>video.srcObject),null);
     assert.equal(await dual.isChecked(),true);
-    await control.evaluate(()=>{window.cameraRequested=false;});
+    await watch.evaluate(()=>{window.cameraRequested=false;});
     await setHidden(false);
-    await until(()=>control.evaluate(()=>window.cameraRequested));
+    await until(()=>watch.evaluate(()=>window.cameraRequested));
     assert.equal(await desktop.locator('.video-surface[data-dual]').count(),0);
-    await control.evaluate(()=>window.releaseCamera());
+    await watch.evaluate(()=>window.releaseCamera());
     await desktop.locator('.video-surface[data-dual][data-extra-main]').waitFor();
     assert.equal(await desktop.locator('#screen-video').evaluate(video=>video.srcObject.id),primaryBeforePause);
   }
@@ -331,7 +384,7 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   assert.equal(await dual.isChecked(),false);
   await desktop.close();
 
-  await control.evaluate(()=>{window.cameraMissing=true;window.cameraRequested=false;});
+  await watch.evaluate(()=>{window.cameraMissing=true;window.cameraRequested=false;});
   const mobile=await classroomPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   await mobile.locator('#route[data-route="direct"]').waitFor();
   await mobile.getByLabel('直连时显示双画面').check();
@@ -348,7 +401,7 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   await seconds.fill('5');
   const mobileDisplay=await showOnStudent(mobile,168);
   assert.equal(await mobile.locator('.video-surface[data-dual]').count(),0);
-  assert.equal(await control.evaluate(()=>window.cameraRequested),false);
+  assert.equal(await watch.evaluate(()=>window.cameraRequested),false);
   assert.equal(await mobileDisplay.locator('#zoom-level').textContent(),'100%');
   const replacement=await makeImage(mobile,'image/jpeg',260);
   await chooseImage(mobile,{name:'replacement.jpg',mimeType:'image/jpeg',buffer:replacement});
@@ -367,7 +420,8 @@ test('直连双画面可拖动小窗，学生端截图可拖动并定时关闭',
   const stopping=application.close();
   application.server.closeAllConnections();
   await stopping;
-  await control.getByText(/连接已断开/).waitFor();
+  await control.waitForFunction(async()=>!(await window.student.command('state')).connected);
+  assert.equal(await control.getByText(/连接已断开/).count(),0);
   assert.equal(timedDisplay.isClosed(),false);
   assert.ok((await expired)-shownAt>=1800);
 });

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#193e35">
+  <meta name="theme-color" content="#f4f5f7">
   <title>教室连接使用指南</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/workspace.css">
@@ -21,13 +21,13 @@
     <div class="guide-hero">
       <div class="guide-wrap">
         <h1>教室连接使用指南</h1>
-        <p>在手机或电脑上查看教室画面、发送通知，或与教室进行语音和视频通话。教室里的 Windows 一体机需要安装学生端。</p>
+        <p>老师用手机或电脑浏览器登录，教室一体机安装 Windows 学生端。点开配图可查看原图。</p>
       </div>
     </div>
     <div class="guide-wrap guide-content">
       <nav class="guide-roles" aria-label="按角色浏览">
         <a href="#teacher"><strong>我是老师</strong><span>看画面、发通知、发起通话</span><span class="guide-arrow" aria-hidden="true">→</span></a>
-        <a href="#owner"><strong>我是班主任</strong><span>接入学生端、授权老师、设置媒体共享</span><span class="guide-arrow" aria-hidden="true">→</span></a>
+        <a href="#owner"><strong>我是班主任</strong><span>接入学生端、授权老师、管理班级通话</span><span class="guide-arrow" aria-hidden="true">→</span></a>
       </nav>
       <article class="guide-chapter guide-start" id="start">
         <div>
@@ -42,70 +42,128 @@
         </div>
         <div class="guide-examples">
           <figure>
-            <a href="/guide-assets/guide-register-username.png"><img src="/guide-assets/guide-register-username.png" width="312" height="524" alt="老师注册页包含用户名、密码和确认密码" loading="lazy"></a>
-            <figcaption>默认注册方式，示例用户名为 demo-teacher。</figcaption>
+            <a href="/guide-assets/guide-register-username.png"><img src="/guide-assets/guide-register-username.png" width="362" height="527" alt="老师注册页包含用户名、密码和确认密码" loading="lazy"></a>
+            <figcaption>用户名注册。记住自己的用户名，绑定一体机时需要核对。</figcaption>
           </figure>
+          <details>
+            <summary>查看登录和注册入口</summary>
+            <figure>
+              <a href="/guide-assets/guide-login.png"><img src="/guide-assets/guide-login.png" width="362" height="405" alt="首页的登录、忘记密码和老师注册入口" loading="lazy"></a>
+              <figcaption>首次使用点「老师注册」。已有账号可直接登录。</figcaption>
+            </figure>
+          </details>
           <details>
             <summary>查看邮箱注册示例</summary>
             <figure>
-              <a href="/guide-assets/guide-register-email.png"><img src="/guide-assets/guide-register-email.png" width="312" height="666" alt="邮箱注册页包含邮箱、发送验证码、6 位验证码、密码和确认密码" loading="lazy"></a>
+              <a href="/guide-assets/guide-register-email.png"><img src="/guide-assets/guide-register-email.png" width="362" height="742" alt="邮箱注册页包含邮箱、发送验证码、6 位验证码、密码和确认密码" loading="lazy"></a>
               <figcaption>平台开放邮箱注册时，页面会提供这个入口。</figcaption>
             </figure>
           </details>
         </div>
       </article>
       <article class="guide-chapter" id="teacher">
-        <header><h2>老师怎么用</h2><p>用手机或电脑打开教室连接的平台网址。录制语音消息、发起通话时，请使用 HTTPS，并按浏览器提示允许使用麦克风。视频通话还需要摄像头权限。</p></header>
-        <ol class="guide-steps">
-          <li><strong>加入已有班级</strong><p>扫描班主任出示的班级邀请二维码，登录后提交申请，由班主任审批。二维码过期或已作废时，请班主任重新生成。</p></li>
-          <li><strong>打开班级查看画面</strong><p>登录后，在「我的班级」点班级卡片。学生端在线时，页面会自动尝试连接教室屏幕。顶部可切换班级，画面上方可选「屏幕」或「摄像头」。用完点「结束观看」。</p></li>
-        </ol>
+        <header><h2>老师怎么用</h2><p>配图中的账号、媒体和连接状态均为演示。用手机或电脑打开教室连接的平台网址。录制语音消息、发起通话时，请使用 HTTPS，并按浏览器提示允许使用麦克风。视频通话还需要摄像头权限。</p></header>
+        <div class="guide-with-figure">
+          <div>
+            <h3>找到班级</h3>
+            <p>在「我的班级」搜索班级名或设备名，也可以选「我负责的」或「我加入的」。点班级名称进入观看。班主任点右侧「管理」可设置设备和授权。</p>
+            <p>还没有班级？科任老师请扫班主任的邀请二维码，登录后提交申请。在「加入与移交」查看进度，审批通过后再打开班级。班主任首次绑定请看<a href="#owner">班主任指南</a>。</p>
+            <p>「离线」表示设备已绑定但暂未连接。「待绑定」表示班级尚未关联一体机。</p>
+          </div>
+          <figure>
+            <a href="/guide-assets/guide-classes.png"><img src="/guide-assets/guide-classes.png" width="390" height="530" alt="我的班级里的搜索框、状态筛选和管理入口" loading="lazy"></a>
+            <figcaption>点班级名观看，点「管理」修改本班设置。</figcaption>
+          </figure>
+        </div>
+        <h3>观看和切班</h3>
+        <p>学生端在线时，打开班级会先连接一体机屏幕。点「摄像头」查看教室现场，点「屏幕」返回课件。用完点「结束观看」或手机左上角的返回箭头。</p>
+        <p><strong>电脑：</strong>点左上角的班级列表按钮，搜索并选择班级。点列表右上角的关闭按钮收起侧栏。也可直接用顶部班级名称旁的下拉框切换。</p>
         <figure>
-          <a href="/guide-assets/teacher-watch.png">
-            <picture>
-              <source media="(max-width: 700px)" srcset="/guide-assets/teacher-watch-mobile.png" width="412" height="924">
-              <img src="/guide-assets/teacher-watch.png" width="1180" height="921" alt="班级观看页的画面来源、通话入口和观看设置" loading="lazy">
-            </picture>
-          </a>
-          <figcaption>班级观看页。手机上，通知区在画面下方。图中为合成示例画面。</figcaption>
+          <a href="/guide-assets/readme-teacher-watch.png"><img src="/guide-assets/readme-teacher-watch.png" width="1360" height="920" alt="电脑左侧班级列表显示搜索、身份筛选和设备状态" loading="lazy"></a>
+          <figcaption>左侧切班，右侧继续显示当前画面。</figcaption>
         </figure>
-        <h3>画质、声音和双画面</h3>
-        <p>展开画面下方的「观看设置」，可调整画质、选择摄像头，以及分别开启「系统声音」和「教室麦克风」。开启教室麦克风后，可以从下拉列表切换输入来源。如果出现「点此播放声音」，点一下即可收听。</p>
+        <div class="guide-with-figure">
+          <div>
+            <h4>手机竖屏</h4>
+            <p>点视频下的「快捷切班」，点另一个班级进入观看。蓝色勾选标记表示当前班级，显示「观看中」表示画面已连接。其他班级旁可查看在线状态。</p>
+            <p>「快捷切班」和「观看设置」一次只展开一张卡片。再点标题即可收起。「班级通知」可以单独展开或收起。通话期间请先挂断再切班。</p>
+          </div>
+          <figure>
+            <a href="/guide-assets/teacher-watch-mobile.png"><img src="/guide-assets/teacher-watch-mobile.png" width="390" height="844" alt="手机快捷切班列表中，高一3班正在观看，高一4班离线" loading="lazy"></a>
+            <figcaption>点班级名切换，发通知前再次核对顶部班名。</figcaption>
+          </figure>
+        </div>
+        <div class="guide-with-figure">
+          <div>
+            <h3>收听系统声音和教室麦克风</h3>
+            <p>视频下方的两个声音按钮可单独使用，也可以同时开启。图标带斜线表示关闭，蓝色表示开启。</p>
+            <ul>
+              <li><strong>扬声器</strong>接收一体机播放的课件、音乐或视频声音。</li>
+              <li><strong>麦克风</strong>接收教室现场声音。点亮后「观看设置」会自动展开。等设备列表加载完成，点第一行「麦克风来源」选择输入设备。关闭麦克风后该行隐藏。</li>
+            </ul>
+            <p class="guide-note">这两个按钮只负责收听。要让教室听到你，请发起通话或录制语音消息。</p>
+          </div>
+          <figure>
+            <a href="/guide-assets/guide-watch-settings.png"><img src="/guide-assets/guide-watch-settings.png" width="390" height="844" alt="蓝色麦克风按钮下方的观看设置包含麦克风来源、摄像头来源和双画面开关" loading="lazy"></a>
+            <figcaption>点击「默认麦克风」切换一体机的收音设备。</figcaption>
+          </figure>
+        </div>
+        <h3>调整画质和双画面</h3>
+        <p>在视频下方选择画质。屏幕和摄像头分别记忆设置。出现「中继 · 省流」时，系统根据线路控制画质，恢复稳定直连后自动应用原来的选择。切换到摄像头后，在「观看设置 → 摄像头来源」选择设备。画面稳定后，在设置底部查看分辨率等信息。</p>
+        <figure>
+          <a href="/guide-assets/teacher-watch.png"><img src="/guide-assets/teacher-watch.png" width="1080" height="1080" alt="电脑观看设置中的麦克风来源、摄像头来源和直连双画面开关" loading="lazy"></a>
+          <figcaption>电脑上的设备来源也集中在「观看设置」。</figcaption>
+        </figure>
+        <p>手机双指分开可将主画面放大到最多 4 倍，单指拖动查看局部，点「复位」恢复原始大小。旋转手机或交换主画面后会自动复位。</p>
+        <figure>
+          <a href="/guide-assets/teacher-watch-landscape.png"><img src="/guide-assets/teacher-watch-landscape.png" width="844" height="390" alt="手机横屏观看时底部的画面切换、通话、画质和声音控件" loading="lazy"></a>
+          <figcaption>横屏观看时工具栏悬浮在画面下方。控件隐藏后，轻触画面即可唤回，电脑上移动鼠标即可。</figcaption>
+        </figure>
         <p>「直连时显示双画面」默认关闭，浏览器会记住你的选择。开启后，当两路都直连并出画时，摄像头为主画面，教室屏幕在小窗。拖动可换位置，轻点小窗可交换主画面。走中继或摄像头不可用时，继续显示单画面。</p>
-        <p>需要保存当前画面时，点视频下方的「保存观看截图」。图片会下载到当前设备。</p>
+        <p>需要保存当前画面时，点工具栏中的图片图标「保存观看截图」。主画面会以 PNG 文件下载到当前设备，不会发到教室。</p>
 
         <h3>发起语音或视频通话</h3>
-        <p>新建班级默认允许班主任和获授权的老师发起通话。已有班级沿用保存的设置，可请班主任在「管理班级 → 媒体共享」查看或调整。</p>
+        <p>新建班级默认允许班主任和获授权的老师发起通话。已有班级沿用保存的设置，可请班主任在「管理班级 → 设备与共享 → 通话设置」查看或调整。</p>
         <ol class="guide-steps">
-          <li>在「屏幕」「摄像头」旁点「语音通话」或「视频通话」。班级已开启通话、学生端在线并且所需设备可用时，教室端自动接通。</li>
+          <li>在观看页点电话图标发起语音通话，点摄像机图标发起视频通话。手机竖屏时，两个按钮在右上角。班级已开启通话、学生端在线并且所需设备可用时，教室端自动接通。</li>
           <li>语音通话时，原来的教室画面继续播放。视频通话时，通话画面为主。确认通话和教室屏幕都直连且屏幕出画后，右下角出现可拖动、可交换的小窗。走中继时只显示通话画面。</li>
-          <li>用画面下方的麦克风和摄像头图标控制自己的声音和画面。点「挂断」后恢复普通观看。教室端可在 Windows 右下角的托盘图标查看通话状态。</li>
+          <li>用「挂断」旁的麦克风和摄像头图标控制自己的声音和画面。手机横屏时，通话控制在右上方。点「挂断」后恢复普通观看。教室端可在 Windows 右下角的托盘图标查看通话状态。</li>
         </ol>
         <figure>
-          <a href="/guide-assets/teacher-video-call.png"><img src="/guide-assets/teacher-video-call.png" width="412" height="342" alt="手机观看页在视频通话直连时显示教室屏幕小窗，以及麦克风、摄像头和挂断按钮" loading="lazy"></a>
+          <a href="/guide-assets/teacher-video-call.png"><img src="/guide-assets/teacher-video-call.png" width="370" height="366" alt="手机观看页在视频通话直连时显示教室屏幕小窗，以及麦克风、摄像头和挂断按钮" loading="lazy"></a>
           <figcaption>直连视频通话。轻点右下角小窗可交换两路画面。</figcaption>
         </figure>
 
         <h3>发送弹幕、语音消息和截图</h3>
-        <p>发送前核对页面顶部的班级。在「班级通知 → 弹幕」输入文字并发送，单条最多 200 字。发送后在「本次发送」查看学生端是否收到。</p>
+        <div class="guide-with-figure">
+          <div>
+            <h4>弹幕与提示音</h4>
+            <p>先核对顶部班名，打开「班级通知 → 弹幕」，输入最多 200 字，点「发送弹幕」。从「本次发送」查看学生端是否收到。</p>
+            <p>「播放提示音」默认关闭。勾选后，这条弹幕出现在一体机上时才提示。同一台一体机 5 秒内最多响一次，通话或播放语音消息时也会跳过提示音。弹幕照常显示，提示音不会补响。</p>
+          </div>
+          <figure>
+            <a href="/guide-assets/guide-bulletin.png"><img src="/guide-assets/guide-bulletin.png" width="370" height="321" alt="班级通知里的弹幕文字、播放提示音复选框和发送弹幕按钮" loading="lazy"></a>
+            <figcaption>提示音按条选择，同一台设备上的老师共用 5 秒间隔。</figcaption>
+          </figure>
+        </div>
         <div class="guide-with-figure">
           <div>
             <h4>语音消息</h4>
             <p>点「语音 → 开始录音」，录好后点「停止录音」。可以先试听，再点「发送语音给…」。单条最多 60 秒，学生端按接收顺序播放。发送后在「本次发送」查看是否已播放。</p>
           </div>
           <figure>
-            <a href="/guide-assets/teacher-voice.png"><img src="/guide-assets/teacher-voice.png" width="412" height="369" alt="语音录制完成后显示试听播放器和发送语音按钮" loading="lazy"></a>
+            <a href="/guide-assets/teacher-voice.png"><img src="/guide-assets/teacher-voice.png" width="370" height="370" alt="语音录制完成后显示试听播放器和发送语音按钮" loading="lazy"></a>
             <figcaption>录制完成后可试听或重新录音</figcaption>
           </figure>
         </div>
         <div class="guide-with-figure">
           <div>
             <h4>截图消息</h4>
-            <p>点「截图 → 选择截图」，从电脑或手机选一张不超过 5 MB 的 PNG 或 JPG。核对预览，可用「取消选择」重新选图。显示时长默认是「手动关闭」，也可选定时关闭或输入 1–3600 秒。</p>
+            <p>点「截图 → 选择截图」，从电脑或手机选择一张 PNG 或 JPG。浏览器会按需压缩，压缩后仍超过 5 MB 时请裁剪后再选。核对预览，可用「取消选择」重新选图。显示时长默认是「手动关闭」，也可选定时关闭或输入 1–3600 秒。</p>
             <p>点「发送截图」后，图片会在教室一体机上直接显示。现场可滚轮缩放，放大后按住图片拖动，点「适应窗口」恢复完整画面。</p>
           </div>
           <figure>
-            <a href="/guide-assets/readme-screenshot-preview.png"><img src="/guide-assets/readme-screenshot-preview.png" width="412" height="628" alt="发送截图前预览图片并设置显示时长" loading="lazy"></a>
+            <a href="/guide-assets/readme-screenshot-preview.png"><img src="/guide-assets/readme-screenshot-preview.png" width="370" height="605" alt="发送截图前预览图片并设置显示时长" loading="lazy"></a>
             <figcaption>发送前确认截图和显示时长。</figcaption>
           </figure>
         </div>
@@ -115,7 +173,7 @@
             <p>打开「账号安全」，点「绑定邮箱」或「更换邮箱」，输入邮箱和当前密码。查收 6 位验证码后，点「验证并保存邮箱」。</p>
             <p>验证后可以用邮箱和密码登录，用户名注册的老师也可继续用用户名。忘记密码时，从登录页点「忘记密码」，到已验证邮箱查收重置链接。更换邮箱时，系统也会向原邮箱发送提醒。</p>
           </div>
-          <figure><a href="/guide-assets/guide-account-security.png"><img src="/guide-assets/guide-account-security.png" width="873" height="452" alt="账号安全页显示绑定邮箱入口和三项用途" loading="lazy"></a>
+          <figure><a href="/guide-assets/guide-account-security.png"><img src="/guide-assets/guide-account-security.png" width="965" height="614" alt="账号安全页显示绑定邮箱入口和三项用途" loading="lazy"></a>
             <figcaption>绑定邮箱前可查看登录、找回密码和安全提醒说明。</figcaption></figure>
         </div>
       </article>
@@ -132,23 +190,26 @@
             <a class="button" href="/downloads.html">下载 Windows 学生端</a>
           </div>
           <figure>
-            <a href="/guide-assets/guide-student-confirm-binding.png"><img src="/guide-assets/guide-student-confirm-binding.png" width="632" height="438" alt="学生端显示待确认的老师账号和班名，以及确认绑定和取消绑定按钮" loading="lazy"></a>
-            <figcaption>现场核对后点「确认绑定」。演示二维码已遮挡。</figcaption>
+            <a href="/guide-assets/guide-student-confirm-binding.png"><img src="/guide-assets/guide-student-confirm-binding.png" width="442" height="469" alt="学生端显示待确认的老师账号和班名，以及确认绑定和取消绑定按钮" loading="lazy"></a>
+            <figcaption>现场核对后点「确认绑定」。示例中已隐藏二维码。</figcaption>
           </figure>
         </div>
         <div class="guide-with-figure">
           <div>
             <h3>邀请并审批科任老师</h3>
-            <p>打开「我的班级 → 管理班级 → 老师与邀请」，点「生成邀请二维码」。请老师扫码、登录并提交申请。二维码 10 分钟后到期，可提前作废，重新生成时旧二维码会失效。</p>
+            <p>打开「我的班级 → 管理 → 老师与邀请」，点「生成邀请二维码」。请老师扫码、登录并提交申请。二维码 10 分钟后到期，可提前作废，重新生成时旧二维码会失效。</p>
             <p>在「老师加入申请」点「批准加入」或「拒绝」。在「已授权科任老师」可以撤销本班授权。</p>
           </div>
           <figure>
-            <a href="/guide-assets/guide-class-approvals.png"><img src="/guide-assets/guide-class-approvals.png" width="522" height="260" alt="班级管理页显示老师加入申请、脱敏后的邮箱以及批准和拒绝按钮" loading="lazy"></a>
-            <figcaption>审批列表中只显示脱敏邮箱。</figcaption>
+            <a href="/guide-assets/guide-class-approvals.png"><img src="/guide-assets/guide-class-approvals.png" width="539" height="261" alt="班级管理页显示申请账号、批准加入和拒绝按钮" loading="lazy"></a>
+            <figcaption>确认申请人的用户名或脱敏邮箱后再批准。</figcaption>
           </figure>
         </div>
         <h3>管理媒体与通话</h3>
-        <p>进入「管理班级 → 设备与共享」，点「媒体共享」设置摄像头、麦克风和班级通话。新建班级默认开启这三项，班主任可以按需关闭。实际采集还需要安装授权和 Windows 设备权限。撤销共享会停止对应采集。</p>
+        <p>在「我的班级」点班级右侧的「管理」，或在观看页点「管理班级」。进入「设备与共享」可核对设备名称和班级通话状态。</p>
+        <p>获班级授权的老师可在观看页请求摄像头和麦克风，实际采集需要一体机的部署授权和 Windows 设备权限。设备不可用时，观看页会显示相应提示。</p>
+        <p>点「通话设置」可开启或关闭班级通话。启用后，获班级授权的老师可发起通话，教室端会自动接通。语音通话需要麦克风，视频通话还需要摄像头。启用前请告知现场人员，调整后点「保存通话设置」。</p>
+        <figure><a href="/guide-assets/guide-media-sharing.png"><img src="/guide-assets/guide-media-sharing.png" width="540" height="291" alt="班级通话开关和现场告知说明" loading="lazy"></a><figcaption>班主任可在通话设置中调整自动接通权限。</figcaption></figure>
         <div class="guide-with-figure">
           <div>
             <h3>解除一体机绑定</h3>
@@ -164,7 +225,7 @@
           <div>
             <h3>删除或恢复班级</h3>
             <p>打开「管理班级 → 班级设置」，在「删除与恢复」点「删除班级」。核对受影响的设备数和已授权老师人数，输入完整班级名，再点「确认删除班级」。</p>
-            <p>删除会撤销设备绑定和老师授权。30 天内可从「我的班级 → 已删除班级」恢复，恢复后需要重新扫码绑定、重新授权老师。</p>
+            <p>删除会撤销设备绑定和老师授权。30 天内可从「我的班级 → 已删除班级」恢复，恢复后显示「待绑定」，需要重新扫码绑定、重新授权老师。原一体机若已绑定其他班级，恢复操作不会影响新绑定。</p>
           </div>
           <figure>
             <a href="/guide-assets/guide-delete-classroom.png"><img src="/guide-assets/guide-delete-classroom.png" width="540" height="358" alt="删除确认框显示设备和老师人数，并要求输入班级名称" loading="lazy"></a>
@@ -172,16 +233,16 @@
           </figure>
         </div>
         <h3>退出、重装和更新学生端</h3>
-        <p>需要退出时，从 Windows 托盘打开学生端管理界面，由班主任验证后点「授权退出学生端」。正常卸载再装时，平台地址会保留，设备需要重新扫码绑定。直接覆盖安装和自动更新会沿用原绑定。</p>
+        <p>关闭窗口只会收起到托盘。要退出程序，从 Windows 托盘打开学生端即可进入「班主任管理」，联网验证身份后点「授权退出学生端」。退出会保留绑定。正常卸载再装时，平台地址会保留，设备需要重新扫码绑定。直接覆盖安装和自动更新会沿用原绑定。</p>
         <p>学生端更新由平台管理员安排。</p>
         <div class="guide-with-figure">
           <div>
             <h3>移交班级</h3>
-            <p>在「班级设置 → 班级移交」选择本班老师，或输入接任人的完整登录邮箱或用户名并点「核对账号」。也可查找本班以外的老师。核对后，选择是否保留科任老师的授权，以及是否保留自己的任课权限。</p>
+            <p>在「管理 → 班级设置 → 班级移交」选择本班老师，或输入接任人的完整登录邮箱或用户名并点「核对账号」。也可查找本班以外的老师。核对后，选择是否保留科任老师的授权，以及是否保留自己的任课权限。</p>
             <p>点「发出移交邀请」。接任人在「加入与移交」接受后成为班主任，当前一体机的绑定继续有效。</p>
           </div>
           <figure>
-            <a href="/guide-assets/guide-class-transfer.png"><img src="/guide-assets/guide-class-transfer.png" width="337" height="418" alt="班级移交表单支持按账号查询接任人、显示脱敏邮箱并选择是否保留现有授权" loading="lazy"></a>
+            <a href="/guide-assets/guide-class-transfer.png"><img src="/guide-assets/guide-class-transfer.png" width="348" height="374" alt="班级移交表单中的接任人查找、科任教师授权和原班主任任课权限选项" loading="lazy"></a>
             <figcaption>用完整账号精确查找接任人，核对结果显示脱敏邮箱。</figcaption>
           </figure>
         </div>
@@ -197,12 +258,17 @@
           <p>待绑定时，请班主任在一体机生成二维码，扫码后现场确认。离线时，检查一体机是否已开机并登录 Windows、网络是否正常、学生端是否运行。恢复在线后，老师可点「重新连接」。</p>
         </details>
         <details>
+          <summary>找不到麦克风来源，或者切换后没有声音</summary>
+          <p>先点视频下方带斜线的麦克风，等待一体机连接并上报设备。若刚切过班或已展开「快捷切班」，请重新核对顶部班名，再打开「观看设置」。关闭收听或一体机没有麦克风共享授权时，来源列表会隐藏。</p>
+          <p>若设备暂不可用，先选「默认麦克风」。请现场人员检查输入设备和 Windows 麦克风访问权限。</p>
+        </details>
+        <details>
           <summary>有画面但没声音，或者摄像头不能点</summary>
-          <p>在「观看设置」确认选对了声音来源。「系统声音」来自一体机正在播放的内容，「教室麦克风」来自现场。出现「点此播放声音」时请点击。再请班主任检查班级的「媒体共享」和一体机的 Windows 设备权限。</p>
+          <p>检查视频工具栏的扬声器或麦克风图标是否带斜线。扬声器对应一体机正在播放的内容，麦克风对应教室现场声音。出现「点此播放声音」时请点击。仍无声音时，请查看观看页提示，并核对一体机的部署授权、Windows 麦克风权限和设备状态。</p>
         </details>
         <details>
           <summary>「直连」「中继」和后台暂停是什么意思</summary>
-          <p>直连由两端直接传输，中继由服务器转发。普通观看持续中继约 30 秒后会尝试直连，两次探测至少间隔 2 分钟。探测时原画面继续播放，确认直连并出画后才切换。画面卡顿可在「观看设置」选「流畅」。</p>
+          <p>直连由两端直接传输，中继由服务器转发。普通观看在中继时自动省流，持续约 10 秒后会尝试直连。探测时原画面继续播放，确认直连并出画后才切换。语音和视频通话也会尝试直连，双方音视频就绪后再切换。直连时如果画面卡顿，可在视频工具栏选择「流畅」。</p>
           <p>普通观看切到后台会暂停视频。走中继时，系统声音和教室麦克风也暂停传输。回到前台自动恢复，这个规则只作用于观看，班级通话会继续。</p>
         </details>
         <details>

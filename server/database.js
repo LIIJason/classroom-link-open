@@ -28,13 +28,34 @@ const classroomDefinition = `(
 
 export const DATABASE_PATH = '.data/first/classroom.sqlite';
 const APPLICATION_ID = 1129073873;
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 4;
+const cancelledAttempts = `
+  CREATE TABLE IF NOT EXISTS release_cancelled_attempts (
+    version TEXT NOT NULL, device_id TEXT NOT NULL, attempt_id TEXT NOT NULL,
+    PRIMARY KEY(version,device_id,attempt_id),
+    FOREIGN KEY(version,device_id) REFERENCES release_device_offers(version,device_id) ON DELETE CASCADE
+  ) WITHOUT ROWID;`;
 
 export function assertFirstEditionDatabase(database) {
+  const version = database.prepare('PRAGMA user_version').get().user_version;
   if (database.prepare('PRAGMA application_id').get().application_id!==APPLICATION_ID ||
-      database.prepare('PRAGMA user_version').get().user_version!==SCHEMA_VERSION) {
+      ![1, 2, 3, SCHEMA_VERSION].includes(version)) {
     throw new Error('此数据库不属于教室连接首版。请让 DATABASE_PATH 指向新的数据库文件。');
   }
+  return version;
+}
+
+export function upgradeFirstEditionDatabase(database) {
+  // Several v1 releases added tables without advancing user_version.
+  // Reuse the idempotent schema inside the caller's transaction, preserving existing rows.
+  const version=assertFirstEditionDatabase(database);
+  if (version===SCHEMA_VERSION) return;
+  if (version===1) initializeDatabase(database);
+  if (!database.prepare('PRAGMA table_info(release_device_steps)').all().some(column=>column.name==='attempt_id')) {
+    database.exec('ALTER TABLE release_device_steps ADD COLUMN attempt_id TEXT');
+  }
+  database.exec(cancelledAttempts);
+  database.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
 
 export function openDatabase(path) {
@@ -44,7 +65,7 @@ export function openDatabase(path) {
     database.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000');
     transaction(database,()=>{
       const hasObjects=database.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1").get();
-      if (hasObjects) assertFirstEditionDatabase(database);
+      if (hasObjects) upgradeFirstEditionDatabase(database);
       else initializeDatabase(database);
     });
     database.exec('PRAGMA journal_mode=WAL');
@@ -156,11 +177,12 @@ function initializeDatabase(database) {
     CREATE TABLE IF NOT EXISTS release_rollout_targets (version TEXT PRIMARY KEY REFERENCES release_rollouts(version) ON DELETE CASCADE, device_ids TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS release_device_offers (version TEXT NOT NULL REFERENCES release_rollouts(version) ON DELETE CASCADE, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, offered_at INTEGER NOT NULL, PRIMARY KEY(version,device_id));
     CREATE INDEX IF NOT EXISTS release_offers_device ON release_device_offers(device_id);
+    ${cancelledAttempts}
     CREATE TABLE IF NOT EXISTS release_device_results (version TEXT NOT NULL REFERENCES release_rollouts(version) ON DELETE CASCADE, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, status TEXT NOT NULL, error TEXT NOT NULL, reported_at INTEGER NOT NULL, PRIMARY KEY(version,device_id));
     CREATE INDEX IF NOT EXISTS release_results_device ON release_device_results(device_id);
     CREATE TABLE IF NOT EXISTS release_device_steps (
       version TEXT NOT NULL, device_id TEXT NOT NULL, downloaded_at INTEGER NOT NULL, installing_at INTEGER,
-      prior_microphone INTEGER, prior_camera INTEGER, confirmed_at INTEGER, PRIMARY KEY(version,device_id),
+      prior_microphone INTEGER, prior_camera INTEGER, confirmed_at INTEGER, attempt_id TEXT, PRIMARY KEY(version,device_id),
       FOREIGN KEY(version,device_id) REFERENCES release_device_offers(version,device_id) ON DELETE CASCADE
     );
     CREATE TABLE IF NOT EXISTS device_admin_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, password_hash TEXT NOT NULL, expires_at INTEGER NOT NULL);

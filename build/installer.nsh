@@ -68,22 +68,37 @@ Var ClassroomReplacingInstallation
       Abort "未确认功能与媒体使用授权，安装未完成。"
     ${EndIf}
     CreateDirectory "$APPDATA\classroom-platform"
-    ClearErrors
-    FileOpen $0 "$APPDATA\classroom-platform\installation-media-consent.ini" w
-    ${IfNot} ${Errors}
-      # A removed install has neither the consent record nor the installed executable.
-      ${If} $ClassroomPreviousAgreement < 1
-      ${AndIf} $ClassroomReplacingInstallation == 0
-        FileWrite $0 "version=3$\r$\nagreement=1$\r$\nmicrophone=1$\r$\ncamera=1$\r$\n"
-      ${Else}
-        FileWrite $0 "version=2$\r$\nagreement=1$\r$\nmicrophone=1$\r$\ncamera=1$\r$\n"
+    # A second install before first launch must not downgrade a pending binding reset.
+    StrCpy $1 ""
+    ${If} ${FileExists} "$APPDATA\classroom-platform\installation-media-consent.ini"
+      ClearErrors
+      FileOpen $0 "$APPDATA\classroom-platform\installation-media-consent.ini" r
+      ${If} ${Errors}
+        SetErrorLevel 11
+        Abort "无法读取上次安装授权，请检查目录权限后重试。"
       ${EndIf}
+      FileRead $0 $1
       FileClose $0
     ${EndIf}
-    ${If} ${Errors}
-      SetErrorLevel 11
-      Abort "无法保存安装授权，安装未完成。请检查磁盘和目录权限。"
+    ${If} $1 != "version=3$\r$\n"
+      ClearErrors
+      FileOpen $0 "$APPDATA\classroom-platform\installation-media-consent.ini" w
+      ${IfNot} ${Errors}
+        # A removed install has neither the consent record nor the installed executable.
+        ${If} $ClassroomPreviousAgreement < 1
+        ${AndIf} $ClassroomReplacingInstallation == 0
+          FileWrite $0 "version=3$\r$\nagreement=1$\r$\nmicrophone=1$\r$\ncamera=1$\r$\n"
+        ${Else}
+          FileWrite $0 "version=2$\r$\nagreement=1$\r$\nmicrophone=1$\r$\ncamera=1$\r$\n"
+        ${EndIf}
+        FileClose $0
+      ${EndIf}
+      ${If} ${Errors}
+        SetErrorLevel 11
+        Abort "无法保存安装授权，安装未完成。请检查磁盘和目录权限。"
+      ${EndIf}
     ${EndIf}
+    ClearErrors
     WriteRegDWORD HKCU "Software\ClassroomLink\InstallationConsent" "AgreementVersion" 1
     ${If} ${Errors}
       SetErrorLevel 11

@@ -79,7 +79,7 @@ test('总观看和中继分别限流，满额仍可直连，调低后保留现�
   await reportRoute(third,c.watchId,'relay');
   assert.equal((await platform('/server-protection')).body.relayWatches,1);
   send(fourth,{type:'watch',classroomId});
-  assert.match((await fourth.next('error')).message,/观看人数已达保护上限/);
+  assert.match((await fourth.next('error')).message,/观看和通话连接已达保护上限/);
   send(first,{type:'watch-route',watchId:a.watchId,route:'relay'});
   assert.match((await first.next('watch-end')).message,/中继观看已达上限/);
   assert.equal((await student.next('watch-end')).watchId,a.watchId);
@@ -133,20 +133,22 @@ test('双画面仅给直连会话开第二路，过滤中继候选且退回中�
   assert.deepEqual(await endpoint.next('signal'),{type:'signal',watchId,candidate:{candidate:relay}});
 });
 
-test('班主任可分开撤销摄像头和麦克风，旧学生端也受平台限制', async t => {
-  const {teacher:registerTeacher,pairDevice, client, origin, platform}=await setup(t, {
+test('旧班级关闭值不再限制授权设备，错误只发送给对应来源的观看者', async t => {
+  const {application,teacher:registerTeacher,pairDevice, client, origin, platform}=await setup(t, {
     stunUrl:'stun:127.0.0.1:3478',turnUrls:['turn:127.0.0.1:3478'],turnSecret:'test-turn-key',
   });
   const admin=await registerTeacher('media-sharing-school');
   const foreign=await registerTeacher('media-sharing-foreign-school');
   const device=await pairDevice(admin,{name:'媒体共享测试班'});
   const {classroomId}=device;
+  application.database.prepare('UPDATE classrooms SET share_camera=0, share_microphone=0 WHERE id=?').run(classroomId);
   const {classroomId:otherClass}=await pairDevice(admin,{name:'未改动的测试班'});
   const change=`/classrooms/${classroomId}/media-sharing`;
   assert.equal((await foreign(change,{camera:true})).status,404);
   assert.equal((await platform(change,{camera:true})).status,403);
   assert.equal((await client()(change,{camera:true})).status,401);
   assert.equal((await admin(change,{camera:'true'})).status,400);
+  assert.equal((await admin(change,{camera:false,microphone:false,allowCalls:false})).status,409);
   const teacher=await registerTeacher('media-sharing-teacher');
   assert.equal((await teacher(change,{camera:true})).status,404);
   const ungranted=await connect(t,origin,{Cookie:teacher.cookie,Origin:origin});
@@ -172,29 +174,24 @@ test('班主任可分开撤销摄像头和麦克风，旧学生端也受平台�
   send(listener,{type:'watch',classroomId,media:{source:'screen',systemAudio:false,microphone:true}});
   const listenerStart=await endpoint.next('watch-start');
   await listener.next('watch-start');
-  assert.equal((await admin(change,{camera:false})).status,200);
-  assert.deepEqual((await endpoint.next('media-sharing')).mediaSharing,{camera:false,microphone:true});
-  assert.equal((await endpoint.next('watch-extra')).action,'stop');
-  assert.equal((await viewer.next('watch-extra')).action,'stop');
+  send(endpoint,{type:'watch-source-error',watchId,source:'camera',reason:'device-missing',extraId});
+  assert.deepEqual(await viewer.next('watch-source-error'),{type:'watch-source-error',watchId,source:'camera',reason:'device-missing',extraId});
+  send(endpoint,{type:'watch-source-error',watchId:listenerStart.watchId,source:'camera',reason:'device-busy'});
+  send(endpoint,{type:'watch-source-error',watchId:listenerStart.watchId,source:'microphone',reason:'permission-denied',message:'not relayed'});
+  assert.deepEqual(await listener.next('watch-source-error'),{type:'watch-source-error',watchId:listenerStart.watchId,source:'microphone',reason:'permission-denied'});
   send(endpoint,deviceList);
   const report=await viewer.next('media-devices');
-  assert.equal(report.cameraAllowed,false);
-  assert.deepEqual(report.cameras,[]);
+  assert.equal(report.cameraAllowed,true);
+  assert.deepEqual(report.cameras,deviceList.cameras);
   assert.equal(report.microphoneAllowed,true);
   send(viewer,{type:'watch',classroomId,media:{source:'camera',systemAudio:false,microphone:false}});
-  assert.match((await viewer.next('error')).message,/已关闭.*摄像头/);
-  assert.equal((await admin(change,{microphone:false})).status,200);
-  assert.deepEqual((await endpoint.next('media-sharing')).mediaSharing,{camera:false,microphone:false});
-  assert.equal((await endpoint.next('watch-end')).watchId,listenerStart.watchId);
-  assert.equal((await listener.next('watch-end')).watchId,listenerStart.watchId);
-  send(listener,{type:'watch',classroomId,media:{source:'screen',systemAudio:false,microphone:true}});
-  assert.match((await listener.next('error')).message,/已关闭.*麦克风/);
-  send(endpoint,deviceList);
-  assert.equal((await viewer.next('media-devices')).microphoneAllowed,false);
-  const {room}= (await admin('/classroom-memberships/'+otherClass)).body;
-  assert.deepEqual([room.shareCamera,room.shareMicrophone,room.allowCalls],[1,1,1]);
-  assert.equal((await admin(change,{camera:null})).status,200);
-  assert.deepEqual((await endpoint.next('media-sharing')).mediaSharing,{camera:null,microphone:false});
+  await viewer.next('watch-start');
+  assert.equal((await endpoint.next('watch-start')).media.source,'camera');
+  for (const id of [classroomId,otherClass]) {
+    const {room}= (await admin('/classroom-memberships/'+id)).body;
+    assert.deepEqual([room.shareCamera,room.shareMicrophone,room.allowCalls],[1,1,1]);
+  }
+  assert.equal((await admin(change,{camera:null})).status,400);
 
   send(listener,{type:'watch',classroomId,directOnly:true,media:{source:'screen',systemAudio:false,microphone:false}});
   const directViewer=await listener.next('watch-start'), directDevice=await endpoint.next('watch-start');
@@ -210,7 +207,7 @@ test('班主任可分开撤销摄像头和麦克风，旧学生端也受平台�
 });
 
 test('通话受班级、设备和媒体授权约束，撤销或换绑后结束', async t => {
-  const {teacher:registerTeacher,pairDevice,client,origin}=await setup(t,{stunUrl:'stun:127.0.0.1:3478',turnUrls:['turn:127.0.0.1:3478'],turnSecret:'test-turn-key'});
+  const {teacher:registerTeacher,pairDevice,client,origin}=await setup(t,{stunUrl:'stun:127.0.0.1:3478, stun:[::1]:3478',turnUrls:['turn:127.0.0.1:3478'],turnSecret:'test-turn-key'});
   const admin=await registerTeacher('call-policy-school');
   const device=await pairDevice(admin,{name:'通话政策测试班'});
   const {classroomId}=device;
@@ -235,10 +232,10 @@ test('通话受班级、设备和媒体授权约束，撤销或换绑后结束',
   dial(caller);
   assert.match((await caller.next('call-error')).message,/尚未.*开启通话/);
   assert.equal((await teacher(`/classrooms/${classroomId}/media-sharing`,{allowCalls:true})).status,404);
-  assert.equal((await media({allowCalls:true,microphone:true,camera:false})).status,200);
+  assert.equal((await media({allowCalls:true})).status,200);
   dial(caller);
   assert.match((await caller.next('call-error')).message,/学生端尚未就绪/);
-  send(endpoint,{type:'call-ready',microphone:true,camera:true});
+  send(endpoint,{type:'call-ready',microphone:true,camera:false});
   send(endpoint,{type:'call-ready',microphone:'invalid',camera:true});
   await endpoint.next('call-error');
   const foreignAdmin=await registerTeacher('foreign-call-policy-school');
@@ -246,7 +243,7 @@ test('通话受班级、设备和媒体授权约束，撤销或换绑后结束',
   dial(foreignCaller);
   assert.equal((await foreignCaller.next('call-error')).message,'班级不存在或尚未获得授权');
   dial(caller,'video');
-  assert.match((await caller.next('call-error')).message,/未开启.*摄像头/);
+  assert.match((await caller.next('call-error')).message,/未获.*摄像头/);
   async function begin(mode){
     dial(caller,mode);
     const {callId,iceServers}=await caller.next('call-start');
@@ -257,7 +254,7 @@ test('通话受班级、设备和媒体授权约束，撤销或换绑后结束',
     const start=await endpoint.next('call-start');
     assert.deepEqual([start.callId,start.mode,start.teacherName],[callId,mode,'call-policy-teacher']);
     assert.deepEqual(start.iceServers.map(server=>server.urls),iceServers.map(server=>server.urls));
-    send(endpoint,{type:'call-accept',callId});
+    send(endpoint,{type:'call-accept',callId,directProbe:true});
     assert.equal((await caller.next('call-accept')).callId,callId);
     return callId;
   }
@@ -271,18 +268,45 @@ test('通话受班级、设备和媒体授权约束，撤销或换绑后结束',
   const answer={type:'answer',sdp:'v=0'};
   send(endpoint,{type:'call-signal',callId:voice,description:answer});
   assert.deepEqual((await caller.next('call-signal')).description,answer);
+  for (const socket of [caller,endpoint]) send(socket,{type:'call-connected',callId:voice});
+  send(caller,{type:'call-route',callId:voice,route:'relay'});
+  const probeId=randomUUID();
+  const probe={type:'call-probe',callId:voice,probeId};
+  send(endpoint,{...probe,action:'network'});
+  await caller.next('call-probe');
+  send(caller,{...probe,action:'start'});
+  for (const socket of [caller,endpoint]) {
+    assert.deepEqual((await socket.next('call-probe')).iceServers,[{urls:'stun:127.0.0.1:3478'},{urls:'stun:[::1]:3478'}]);
+  }
+  send(caller,{type:'call-signal',callId:voice,probeId,description:offer});
+  assert.equal((await endpoint.next('call-signal')).probeId,probeId);
+  send(endpoint,{type:'call-signal',callId:voice,probeId,description:answer});
+  await caller.next('call-signal');
+  send(caller,{...probe,action:'ready'});
+  send(caller,{...probe,action:'ready'});
+  send(caller,{...probe,action:'cancel',reason:'connectivity-failed'});
+  for (const socket of [caller,endpoint]) assert.equal((await socket.next('call-probe')).action,'cancel');
+  send(caller,{type:'call-signal',callId:voice,candidate:{candidate:'original'}});
+  assert.equal((await endpoint.next('call-signal')).candidate.candidate,'original');
   send(caller,{type:'call-end',callId:voice});
   assert.equal((await endpoint.next('call-end')).callId,voice);
   await caller.next('call-end');
-  assert.equal((await media({camera:true})).status,200);
+  send(endpoint,{type:'call-ready',microphone:true,camera:true});
+  send(endpoint,{type:'call-ready',microphone:'invalid',camera:true});
+  await endpoint.next('call-error');
   const video=await begin('video');
-  assert.equal((await media({camera:false})).status,200);
-  assert.match((await caller.next('call-end')).message,/撤销/);
+  assert.equal((await media({allowCalls:false})).status,200);
+  assert.match((await caller.next('call-end')).message,/关闭班级通话/);
   assert.equal((await endpoint.next('call-end')).callId,video);
-  assert.equal((await media({microphone:false})).status,200);
+  assert.equal((await media({allowCalls:true})).status,200);
+  send(endpoint,{type:'call-ready',microphone:false,camera:true});
+  send(endpoint,{type:'call-ready',microphone:'invalid',camera:true});
+  await endpoint.next('call-error');
   dial(caller);
-  assert.match((await caller.next('call-error')).message,/未开启.*麦克风/);
-  assert.equal((await media({microphone:true})).status,200);
+  assert.match((await caller.next('call-error')).message,/未获.*麦克风/);
+  send(endpoint,{type:'call-ready',microphone:true,camera:true});
+  send(endpoint,{type:'call-ready',microphone:'invalid',camera:true});
+  await endpoint.next('call-error');
   const disabled=await begin('voice');
   assert.equal((await media({allowCalls:false})).status,200);
   assert.equal((await caller.next('call-end')).callId,disabled);
@@ -398,6 +422,70 @@ test('服务器保护降低现有画质、限制新观看，通知仍可投递�
   assert.equal((await endpoint.next('quality')).quality, 'standard');
   assert.equal((await platform('/server-protection')).body.level, 'normal');
 });
+test('退出登录只结束当前会话的观看，保留另一端的观看和通话',async t=>{
+  const {teacher,client,platform,pairDevice,origin}=await setup(t);
+  const phone=await teacher('two-sessions'), desktop=client();
+  assert.equal((await desktop('/login',{username:'two-sessions',password:'teacher-test-password'})).status,200);
+  const {token,classroomId}=await pairDevice(phone,{name:'多端测试'});
+  const student=await connect(t,origin,{Authorization:'Bearer '+token});
+  await student.next('ready');
+  const send=(ws,message)=>ws.socket.send(JSON.stringify(message));
+  send(student,{type:'call-ready',microphone:true,camera:true});
+  const watch=async account=>{
+    const viewer=await connect(t,origin,{Cookie:account.cookie,Origin:origin});
+    send(viewer,{type:'watch',classroomId});
+    await viewer.next('watch-start');
+    return viewer;
+  };
+  const mobile=await watch(phone), pc=await watch(desktop);
+  send(pc,{type:'call-request',classroomId,mode:'voice'});
+  await pc.next('call-start');
+  assert.equal((await phone('/logout',{})).status,200);
+  await mobile.next('watch-end');
+  const status=async()=> (await platform('/server-protection')).body;
+  const remaining=await status();
+  assert.deepEqual([remaining.watches,remaining.calls],[1,1]);
+  assert.equal((await desktop('/logout',{})).status,200);
+  await pc.next('call-end');
+  assert.equal((await status()).totalConnections,0);
+});
+
+test('观看和通话共用总上限，准入不受先后顺序影响，挂断后释放名额',async t=>{
+  const {teacher,platform,pairDevice,origin}=await setup(t);
+  const owner=await teacher('mixed-capacity');
+  const {token,classroomId}=await pairDevice(owner,{name:'总上限测试班'});
+  const student=await connect(t,origin,{Authorization:'Bearer '+token});
+  await student.next('ready');
+  const send=(ws,message)=>ws.socket.send(JSON.stringify(message));
+  send(student,{type:'call-ready',microphone:true,camera:true});
+  const open=()=>connect(t,origin,{Cookie:owner.cookie,Origin:origin});
+  const first=await open(),second=await open(),caller=await open();
+  const watch=ws=>send(ws,{type:'watch',classroomId});
+  const dial=()=>send(caller,{type:'call-request',classroomId,mode:'voice'});
+  const status=async()=> (await platform('/server-protection')).body;
+  assert.equal((await platform('/server-protection/watch-limit',{maxWatches:2})).status,200);
+  watch(first);
+  await first.next('watch-start');
+  dial();
+  const {callId}=await caller.next('call-start');
+  const mixed=await status();
+  assert.deepEqual([mixed.watches,mixed.calls,mixed.totalConnections],[1,1,2]);
+  watch(second);
+  assert.match((await second.next('error')).message,/保护上限/);
+  watch(first);
+  await first.next('watch-start');
+  assert.equal((await status()).totalConnections,2);
+  send(caller,{type:'call-end',callId});
+  await caller.next('call-end');
+  assert.equal((await status()).totalConnections,1);
+  watch(second);
+  await second.next('watch-start');
+  dial();
+  assert.match((await caller.next('call-error')).message,/繁忙/);
+  const full=await status();
+  assert.deepEqual([full.watches,full.calls,full.totalConnections],[2,0,2]);
+});
+
 test('同班直连与中继逐路统计，设备诊断拒绝越权访问，断开后清除',async t=>{
   const {application,origin,teacher:registerTeacher,pairDevice,platform}=await setup(t);
   const admin=await registerTeacher('route-one');
@@ -478,6 +566,7 @@ test('同班直连与中继逐路统计，设备诊断拒绝越权访问，断�
   await page.getByText('直连 1',{exact:true}).click();
   await page.locator('dialog[open]').getByText('观看连接 2').waitFor();
   await page.locator('dialog[open]').getByText('直连检查未建立连接').waitFor();
+  await page.locator('dialog[open]').getByText('已获取',{exact:true}).waitFor();
   await page.locator('dialog[open]').getByText('Windows 忽略 IPv6 默认路由',{exact:true}).last().waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.getByRole('button',{name:'关闭'}).click();
@@ -510,12 +599,22 @@ test('获授权老师在线发送弹幕，离线发送失败；学生端确认�
   assert.equal(result.status, 202);
   const message = await connection.next('notification');
   assert.equal(message.text, '请翻到第 12 页');
+  assert.equal(message.playChime, undefined);
   connection.socket.send(JSON.stringify({ type: 'ack', messageId: message.id, status: 'received' }));
   await connection.next('ack-saved');
   assert.equal((await administrator(`/messages/${message.id}`)).body.message.status, 'received');
   const duplicate = await administrator(`/classrooms/${classroom.id}/messages`, { clientMessageId, text: '请翻到第 12 页' });
   assert.equal(duplicate.body.message.id, message.id);
   assert.equal(duplicate.body.message.status, 'received');
+
+  const notifyPath = `/classrooms/${classroom.id}/messages`;
+  const withChime = {clientMessageId:randomUUID(), text:'请抬头看黑板', playChime:true};
+  assert.equal((await administrator(notifyPath, {...withChime, playChime:'true'})).status, 400);
+  assert.equal((await client()(notifyPath, withChime)).status, 401);
+  assert.equal((await administrator(notifyPath, withChime)).status, 202);
+  const audible = await connection.next('notification');
+  assert.equal(audible.text, withChime.text);
+  assert.equal(audible.playChime, true);
 });
 
 test('发送截图受班级授权、文件限制和设备在线保护，只保存投递结果', async t => {

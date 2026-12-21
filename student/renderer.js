@@ -1,9 +1,5 @@
-import { createMediaSharing } from './media.js';
-
 const bridge = window.student;
 const errorLabel = document.querySelector('#error');
-let voicePlayer;
-let voiceUrl;
 let adminTimer;
 let adminGeneration = 0;
 let adminAuthorization;
@@ -12,7 +8,9 @@ const pairingForm = document.querySelector('#pairing-start');
 const pairingPanel = document.querySelector('#pairing-panel');
 const pairingConfirm = document.querySelector('#pairing-confirm');
 const pairingCancel = document.querySelector('#pairing-cancel');
-let pairingTimer, pairingTeacher, pairingBusy, pairingSequence=0;
+const pairingDiscard = document.querySelector('#pairing-discard');
+let pairingTimer, pairingTeacher, pairingBusy, pairingSequence=0, countdown;
+let pairingError;
 
 async function updatePairing(action, fields) {
   if (pairingBusy) return;
@@ -23,12 +21,31 @@ async function updatePairing(action, fields) {
   try {
     const state = await bridge.command('pairing-'+action,fields);
     if (sequence!==pairingSequence) return;
+    if (state.status==='rejected') {
+      clearInterval(countdown);
+      pairingConfirm.hidden=true;
+      pairingDiscard.hidden=true;
+      document.querySelector('#pairing-status').textContent=state.message;
+      document.querySelector('#time-left').textContent='请取消当前二维码后重新扫码。';
+      error('');
+      return;
+    }
     const pending = state.status==='waiting' || state.status==='review';
+    if (pairingError && errorLabel.textContent===pairingError) error('');
+    pairingError=undefined;
+    pairingDiscard.hidden=true;
     pairingPanel.hidden = !pending;
+    clearInterval(countdown);
     pairingForm.hidden = pending;
     pairingTeacher = state.teacher?.id;
     pairingConfirm.hidden = state.status!=='review';
     if (pending) {
+      const tick=()=>{
+        const seconds=Math.max(0,Math.ceil((state.expiresAt-Date.now())/1000));
+        document.querySelector('#time-left').textContent=seconds ? `剩余 ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}` : '请检查二维码有效期';
+      };
+      tick();
+      countdown=setInterval(tick,1000);
       const qr=document.querySelector('#pairing-qr');
       if (qr.src!==state.qr) qr.src=state.qr;
       const teacher = state.teacher;
@@ -44,7 +61,15 @@ async function updatePairing(action, fields) {
   } catch (failure) {
     if (sequence!==pairingSequence) return;
     error(failure.message);
-    if (!pairingPanel.hidden) pairingTimer=setTimeout(()=>updatePairing('status'),3000);
+    const {pending,canDiscard}=await bridge.command('pairing-recovery');
+    if (sequence!==pairingSequence) return;
+    pairingDiscard.hidden=!canDiscard;
+    if (!pending && action==='start' && pairingPanel.hidden) document.querySelector('#setup details').open=true;
+    if (pending) {
+      if (!canDiscard) error('正在核实上次绑定结果，请保持联网，系统会自动重试。');
+      pairingError=errorLabel.textContent;
+      pairingTimer=setTimeout(()=>updatePairing('status'),3000);
+    }
   } finally {
     if (sequence===pairingSequence) {
       pairingBusy=false;
@@ -58,6 +83,11 @@ pairingForm.onsubmit=event=>{
 };
 pairingConfirm.onclick=()=>updatePairing('confirm',{teacherId:pairingTeacher});
 pairingCancel.onclick=()=>updatePairing('cancel');
+pairingDiscard.onclick=async()=>{
+  if (!confirm('仅放弃本机未完成的配对。原二维码到期前仍可被扫描，但无法再在本机确认。继续吗？')) return;
+  await updatePairing('discard');
+  if (pairingDiscard.hidden) document.querySelector('#setup details').open=true;
+};
 updatePairing('status');
 
 function lockManagement() {
@@ -81,40 +111,27 @@ async function run(form, operation) {
   finally { button.disabled = false; }
 }
 function applyState(state) {
-  const callPanel = document.querySelector('#call-state');
-  const call = state.call;
-  callPanel.hidden = !call;
-  if (call) {
-    const mode = call.mode === 'video' ? '视频通话' : '语音通话';
-    callPanel.querySelector('h2').textContent = call.connected ? `正在与 ${call.teacherName} ${mode}` : `正在接通与 ${call.teacherName} 的${mode}`;
-    callPanel.querySelector('p').textContent = `教室麦克风${call.microphone ? '使用中' : '未启用'} · 教室摄像头${call.camera ? '使用中' : '未启用'}`;
-  }
   const address = document.querySelector('[name="serverUrl"]');
   if (document.activeElement !== address) address.value = state.serverUrl ?? '';
-  const setup = document.querySelector('#setup');
   const hasBinding = state.hasBinding ?? !!state.device;
+  const canManage = state.device?.status === 'approved';
   if (!hasBinding && !state.serverUrl) address.closest('details').open = true;
-  document.querySelector('#state').textContent = state.message ?? (state.connected ? '已连接，等待获授权的老师访问' : hasBinding ? '正在连接平台' : state.serverUrl ? '请生成绑定二维码' : '请先填写平台地址');
-  setup.hidden = hasBinding;
-  document.querySelector('#control-title').textContent = hasBinding ? '管理员管理' : '连接这个教室';
-  document.querySelector('#admin-panel').hidden = state.device?.status !== 'approved';
-  if (state.device?.status !== 'approved') lockManagement();
-  document.querySelector('#admin-instructions').textContent = '请由班主任验证身份后授权退出或解除本机绑定。';
+  const status = document.querySelector('#state');
+  status.hidden = canManage;
+  status.textContent = canManage ? '' : state.message ?? (hasBinding ? '正在连接平台，连接后可验证班主任身份' : state.serverUrl ? '请生成绑定二维码' : '请先填写平台地址');
+  document.querySelector('#setup').hidden = hasBinding;
+  document.querySelector('#control-title').textContent = hasBinding ? '班主任管理' : '连接这个教室';
+  document.querySelector('#admin-panel').hidden = !canManage;
+  if (!canManage) lockManagement();
   document.querySelector('#unbound-exit').hidden = hasBinding;
-  const details = document.querySelector('#binding-details');
-  details.hidden = !state.device;
-  if (state.device) {
-    details.replaceChildren();
-    const title = document.createElement('strong');
-    title.textContent = state.device.classroomName;
-    const paragraph = document.createElement('p');
-    paragraph.textContent = '设备已绑定，可以关闭窗口，软件继续运行。';
-    details.append(title, paragraph);
-  }
 }
 bridge.onState(applyState);
 bridge.command('state').then(applyState).catch((failure) => error(failure.message));
-bridge.onAdminRequired(() => document.querySelector('#admin-panel').scrollIntoView());
+function showManagement() {
+  document.querySelector('#admin-panel').scrollIntoView();
+  adminForm.elements.username.focus();
+}
+bridge.onAdminRequired(showManagement);
 bridge.onManagementClosed(lockManagement);
 document.querySelector('#unbound-exit').onclick = () => bridge.command('request-exit').catch((failure) => error(failure.message));
 adminForm.onsubmit = async (event) => {
@@ -160,39 +177,3 @@ document.querySelector('#configure').onsubmit = (event) => {
     document.querySelector('#state').textContent = '平台地址已保存，可以生成绑定二维码';
   });
 };
-createMediaSharing(bridge, error);
-async function reportMediaInventory(){
-  try {
-    const devices=await navigator.mediaDevices.enumerateDevices();
-    await bridge.command('diagnostics',{cameraCount:Math.min(32,devices.filter(d=>d.kind==='videoinput').length),microphoneCount:Math.min(32,devices.filter(d=>d.kind==='audioinput').length)});
-  } catch { /* Inventory is optional and never requests capture permissions. */ }
-}
-reportMediaInventory();
-navigator.mediaDevices.addEventListener('devicechange',reportMediaInventory);
-
-function stopVoice() {
-  voicePlayer?.pause();
-  voicePlayer = null;
-  if (voiceUrl) URL.revokeObjectURL(voiceUrl);
-  voiceUrl = null;
-}
-bridge.onStopVoice(stopVoice);
-bridge.onVoice(async (message) => {
-  stopVoice();
-  try {
-    const bytes = Uint8Array.from(atob(message.audioBase64), (character) => character.charCodeAt(0));
-    voiceUrl = URL.createObjectURL(new Blob([bytes], { type: message.mime }));
-    const player = new Audio(voiceUrl);
-    voicePlayer = player;
-    let finished = false;
-    function finish(successful) {
-      if (finished) return;
-      finished = true;
-      stopVoice();
-      bridge.voiceComplete(message.id, successful);
-    }
-    player.onended = () => finish(true);
-    player.onerror = () => finish(false);
-    await player.play();
-  } catch { stopVoice(); bridge.voiceComplete(message.id, false); }
-});

@@ -8,3 +8,14 @@ playwright-report/
 __pycache__/
 /deploy/nas-backup/config/
 /deploy/nas-backup/backups/
+/.codex-attachments/
+/.scratch/
+/AGENTS.md
+/AGENTS.override.md
+/server/platform-guide/
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem

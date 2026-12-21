@@ -7,12 +7,13 @@ let peer;
 let stream;
 
 bridge.onMessage(async message => {
-  if (message.type === 'call-signal') return peer?.receive(message);
+  if (message.type === 'call-signal' || message.type === 'call-probe') return peer?.receive(message);
   if (message.type !== 'call-start') return;
   try {
     stream = await captureCallMedia(message.mode);
     peer = createCallPeer({
       stream, iceServers:message.iceServers, initiator:false,
+      control:details => bridge.send(details),
       signal:details => bridge.send({type:'call-signal',...details}),
       onTrack(track) {
         if (track.kind === 'video' && message.mode === 'video') video.srcObject = new MediaStream([track]);

@@ -9,6 +9,7 @@ import { mountReleases } from './release-management.js';
 import { mountClassroomMemberships } from './classroom-memberships.js';
 import { mountTeacherAccounts } from './teacher-accounts.js';
 import { mountClassroomTakeovers } from './classroom-takeovers.js';
+import { bindMenu, removeClosedDialog, replaceWorkspace } from './workspace-motion.js';
 
 const root = document.querySelector('#app');
 const feedback = document.querySelector('#feedback');
@@ -46,10 +47,10 @@ function accountFields(emailSignUp) {
 function brand() { return '<a class="brand" href="#"><span class="brand-mark" aria-hidden="true"></span>教室连接</a>'; }
 
 function authenticationPage(content, below = '') {
-  root.innerHTML = `<main class="redesign-auth"><header class="public-bar">${brand()}<nav class="public-links" aria-label="平台资源">
+  replaceWorkspace(root,`<main class="redesign-auth"><header class="public-bar">${brand()}<nav class="public-links" aria-label="平台资源">
     <a href="/guide.html">使用指南</a><a href="/downloads.html">下载学生端</a></nav></header>
     <div class="auth-layout"><aside class="auth-story"><div><h2>老师工作台</h2><p>查看教室画面、发送通知，或发起通话。</p></div></aside>
-    <section class="auth-panel"><div class="auth-card">${content}</div></section></div>${below}</main>`;
+    <section class="auth-panel"><div class="auth-card">${content}</div></section></div>${below}</main>`);
 }
 
 const homeSupport = `
@@ -68,17 +69,15 @@ function shell(title, description, content, actions='') {
   const selected = route => page === route || (route==='class-requests' && page.startsWith('class-requests/')) || (!route && (platform
     ? ['watch-audit','audit'].includes(page)
     : page==='deleted' || page.startsWith('class-manage/')));
-  root.innerHTML = `<div class="shell redesign-shell"><aside class="sidebar" id="workspace-navigation">${brand()}<span class="scope">${scope}</span>
+  replaceWorkspace(root,`<div class="shell redesign-shell${platform?'':' teacher-shell'}"><aside class="sidebar" id="workspace-navigation">${brand()}<span class="scope">${scope}</span>
     <nav aria-label="${scope}">${navigation.map(([route,label,icon]) => `<a href="#${route}" ${selected(route) ? 'class="active" aria-current="page"' : ''}>${navIcon(icon ?? route)}${label}</a>`).join('')}
       <a href="#guide" ${page === 'guide' || page.startsWith('guide/') ? 'class="active" aria-current="page"' : ''}>${navIcon('audit')}${platform ? '平台管理指南' : '使用指南'}</a>
       <a href="#support" ${page === 'support' ? 'class="active" aria-current="page"' : ''}>${navIcon('text')}支持与交流</a></nav>
     <div class="account"><span>${escapeHTML(user.name)}<br><small>${roleLabel[user.role]}</small></span><button data-action="logout">退出登录</button></div></aside>
     <main class="workspace"><div class="workspace-bar"><span>${scope} / ${title}</span><div class="mobile-brand">${brand()}</div>
     <button type="button" id="menu" aria-expanded="false" aria-controls="workspace-navigation">菜单 ☰</button></div>
-    <div class="workspace-body"><header class="page-heading"><div><h1>${title}</h1><p>${escapeHTML(description)}</p></div><div class="actions">${actions}</div></header>${content}</div></main></div>`;
-  document.querySelector('#menu').onclick=event=>{
-    event.currentTarget.setAttribute('aria-expanded',document.querySelector('.redesign-shell').classList.toggle('menu-open'));
-  };
+    <div class="workspace-body"><header class="page-heading"><div><h1>${title}</h1><p>${escapeHTML(description)}</p></div><div class="actions">${actions}</div></header>${content}</div></main></div>`);
+  bindMenu(root.firstElementChild);
 }
 
 async function showGuide(route, isCurrent) {
@@ -270,7 +269,7 @@ async function render() {
       <section class="paper support-report" aria-labelledby="support-report-title">
         <h2 id="support-report-title">反馈故障时，建议附上</h2>
         <dl>
-          <div><dt>学生端版本</dt><dd>例如 0.4.12，可在安装包名称或设备诊断里查看。</dd></div>
+          <div><dt>学生端版本</dt><dd>例如 0.2.29，可在安装包名称或设备诊断里查看。</dd></div>
           <div><dt>遇到问题的步骤</dt><dd>说明点了什么、出现了什么，以及大概时间。</dd></div>
           <div><dt>报错截图</dt><dd>发出前请遮住学生姓名、画面和账号信息。</dd></div>
         </dl>
@@ -314,7 +313,7 @@ async function render() {
             limitPanel.innerHTML = `<form class="dashboard-form"><h2>观看上限</h2>
               ${watchLimitField('总观看上限','maxWatches',state.maxWatches)}
               ${watchLimitField('中继观看上限','maxRelayWatches',state.maxRelayWatches,0)}
-              <p>总上限包含直连和中继。中继满额时，新观看仍可尝试直连。设为 0 时，新增观看只尝试直连。</p>
+              <p>总上限合计观看和通话，不区分直连和中继。观看时同时通话占两路。中继观看上限只限制观看，满额或设为 0 时，新观看仍可尝试直连。</p>
               <p>调低上限后，现有观看可继续。新观看或切换到中继需要有空余名额。</p>
               <div class="actions"><button>保存观看上限</button></div></form>`;
             const form = limitPanel.querySelector('form');
@@ -334,7 +333,7 @@ async function render() {
           }
           const sample = state.sample;
           const limitText = value => value === null ? '不限' : value+' 路';
-          document.querySelector('#protection-metrics').textContent = `当前观看 ${state.watches} 路 / 总上限 ${limitText(state.maxWatches)}；当前中继 ${state.relayWatches} 路 / 中继上限 ${limitText(state.maxRelayWatches)}` + (sample ? `；CPU ${(sample.cpu * 100).toFixed(1)}%；可用内存 ${(sample.memoryAvailable / 1024 ** 2).toFixed(0)} MB；出站 ${sample.outboundMbps.toFixed(1)} Mbps` : '');
+          document.querySelector('#protection-metrics').textContent = `已用 ${state.totalConnections} 路（观看 ${state.watches} 路，通话 ${state.calls} 路）/ 总上限 ${limitText(state.maxWatches)}；当前中继 ${state.relayWatches} 路 / 中继上限 ${limitText(state.maxRelayWatches)}` + (sample ? `；CPU ${(sample.cpu * 100).toFixed(1)}%；可用内存 ${(sample.memoryAvailable / 1024 ** 2).toFixed(0)} MB；出站 ${sample.outboundMbps.toFixed(1)} Mbps` : '');
           const status = await api('/operations');
           if (stopped || sequence !== renderSequence) return;
           document.querySelector('#operations-status').textContent = !status.enabled ? '运维监测未启用' : status.stale ? '运维监测中断或尚未启动' : status.alerts?.length ? status.alerts.join('；') : '监测正常，暂无故障';
@@ -376,8 +375,8 @@ async function render() {
     const classroom = classrooms.find((entry) => entry.id === route.slice(10));
     if (!classroom) throw new Error('班级不存在或尚未获得授权');
     if (classroom.status!=='active') throw new Error('班级当前不可用');
-    showViewer(root,brand(),user,classroom,classrooms);
-    disposePage=mountClassroom(classroom,notify);
+    const draft=showViewer(root,brand(),user,classroom,classrooms);
+    disposePage=mountClassroom(classroom,notify,draft);
     return;
   }
   showClasses(shell,classrooms,deleted?.classrooms.length);
@@ -387,39 +386,26 @@ function classroomMediaDialog(button) {
   const dialog = document.createElement('dialog');
   dialog.className = 'dashboard-dialog';
   dialog.setAttribute('aria-labelledby', 'classroom-media-title');
-  const setting = (name, label) => `<label><span id="share-${name}-label">${label}</span><select name="${name}" aria-labelledby="share-${name}-label">
-    <option value="1">开</option><option value="0">关</option>
-  </select></label>`;
-  dialog.innerHTML = `<form><h2 id="classroom-media-title">${escapeHTML(button.dataset.name)} · 媒体共享</h2>
-    <p>关闭共享会停止该来源正在进行的采集。设备仍需获得 Windows 的访问许可。</p>
-    ${setting('camera', '教室摄像头')}${setting('microphone', '教室麦克风')}
+  dialog.innerHTML = `<form><h2 id="classroom-media-title">${escapeHTML(button.dataset.name)} · 班级通话</h2>
     <label class="checkbox-label"><input type="checkbox" name="allowCalls">允许获授权的老师发起通话，由教室自动接通</label>
-    <p>语音通话需要开启麦克风共享，视频通话还需要开启摄像头共享。请在启用前告知教室现场人员。</p>
-    <p role="alert"></p><div class="actions"><button>保存共享设置</button><button type="button" class="secondary">取消</button></div></form>`;
+    <p>语音通话需要教室麦克风可用，视频通话还需要摄像头可用。设备须获得部署授权和 Windows 访问许可。请在启用前告知教室现场人员。</p>
+    <p role="alert"></p><div class="actions"><button>保存通话设置</button><button type="button" class="secondary">取消</button></div></form>`;
   const form = dialog.querySelector('form');
-  const sources = ['camera', 'microphone'];
-  // For existing classrooms, an inherited setting leaves the source allowed at the classroom level.
-  const initial = Object.fromEntries(sources.map(name => [name, button.dataset[name] === '0' ? '0' : '1']));
-  for (const name of sources) form.elements[name].value = initial[name];
   form.elements.allowCalls.checked = button.dataset.allowCalls === 'true';
   dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
-  dialog.onclose = () => dialog.remove();
+  dialog.onclose = removeClosedDialog;
   form.onsubmit = async (event) => {
     event.preventDefault();
     event.stopPropagation();
     const changes = {};
     if (form.elements.allowCalls.checked !== (button.dataset.allowCalls === 'true')) changes.allowCalls = form.elements.allowCalls.checked;
-    for (const name of sources) {
-      const value = form.elements[name].value;
-      if (value !== initial[name]) changes[name] = value === '1';
-    }
     const submit = form.querySelector('button');
     submit.disabled = true;
     try {
       if (Object.keys(changes).length) await api(`/classrooms/${button.dataset.id}/media-sharing`, changes);
       dialog.close();
       await render();
-      notify('媒体共享设置已保存');
+      notify('班级通话设置已保存');
     } catch (error) { dialog.querySelector('[role="alert"]').textContent = error.message; }
     finally { submit.disabled = false; }
   };
@@ -427,7 +413,7 @@ function classroomMediaDialog(button) {
   dialog.showModal();
 }
 
-async function classroomDialog(button, action) {
+async function classroomDialog(button, action, warning = '') {
   const id = encodeURIComponent(button.dataset.id);
   const affected = action === 'delete' ? await api(`/classrooms/${id}/impact`) : null;
   if (!button.isConnected) return;
@@ -455,10 +441,11 @@ async function classroomDialog(button, action) {
   const form = dialog.querySelector('form');
   const submit = form.querySelector('[type="submit"]');
   const nameMatches = () => !affected || form.elements.confirmName.value === name;
+  dialog.querySelector('[role="alert"]').textContent = warning;
   let submitting = false;
   if (affected) form.oninput = () => { submit.disabled = submitting || !nameMatches(); };
   dialog.querySelector('button[type="button"]').onclick = () => dialog.close();
-  dialog.onclose = () => dialog.remove();
+  dialog.onclose = removeClosedDialog;
   form.onsubmit = async (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -469,13 +456,19 @@ async function classroomDialog(button, action) {
       if (action === 'unbind') {
         await api(`/classrooms/${id}/unbind-device`, {deviceId:button.dataset.deviceId});
       } else {
-        await api(`/classrooms/${id}/manage`, { action, ...Object.fromEntries(new FormData(form)) });
+        await api(`/classrooms/${id}/manage`, { action, ...Object.fromEntries(new FormData(form)), revision:affected?.revision });
       }
       dialog.close();
       if (action==='delete') location.hash='deleted';
       else await render();
       notify(action === 'unbind' ? '已解除一体机绑定' : `${title}成功`);
-    } catch (error) { dialog.querySelector('[role="alert"]').textContent = error.message; }
+    } catch (error) {
+      if (affected && error.code === 'classroom-impact-changed' && dialog.open) {
+        dialog.close();
+        try { await classroomDialog(button, action, error.message); }
+        catch (refreshError) { notify(refreshError.message, true); }
+      } else dialog.querySelector('[role="alert"]').textContent = error.message;
+    }
     finally { submitting = false; submit.disabled = !nameMatches(); }
   };
   document.body.append(dialog);

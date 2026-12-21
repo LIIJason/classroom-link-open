@@ -1,6 +1,10 @@
-allowBuilds:
-  electron-winstaller: false
-minimumReleaseAgeExclude:
-  - minimatch@11.0.10
+# Windows builds use NSIS only. Squirrel pulls in temp, rimraf 2 and glob 7.
+autoInstallPeers: false
+peerDependencyRules:
+  ignoreMissing:
+    - electron-builder-squirrel-windows
 overrides:
   'minimatch@>=7.0.0 <11.0.1': 11.0.10
+  # Remove when electron-builder adopts these versions.
+  '@electron/asar@3': 4.3.4
+  '@electron/get@3': 5.1.0

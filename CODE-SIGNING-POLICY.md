@@ -1,6 +1,6 @@
 # Code signing policy
 
-教室连接正在准备申请 SignPath Foundation 开源代码签名。Windows v0.4.13 发布页标明该安装包尚无 Authenticode 签名。[v0.4.13 发布页](https://github.com/LIIJason/classroom-link-open/releases/tag/v0.4.13)
+当前开源版 Windows 学生端和安装包未进行 Authenticode 签名。请从 [GitHub Releases](https://github.com/LIIJason/classroom-link-open/releases) 下载安装包并核对 SHA-256。校验值用于检查文件完整性，无法确认发布者身份。
 
 ## 维护职责
 

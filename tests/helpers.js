@@ -2,6 +2,15 @@ import protocol from '../student/protocol.cjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createApplication } from '../server/app.js';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+export async function seedMediaConsent(profile, {microphone=true,camera=true}={}) {
+  await mkdir(profile,{recursive:true});
+  await writeFile(join(profile,'settings.json'),JSON.stringify({
+    installationAgreementVersion:1, allowMicrophone:microphone, allowCamera:camera,
+  }),{flag:'wx'});
+}
 
 export async function bindStudent(control,owner,name,expectedReviewer) {
   await control.getByRole('button',{name:'生成绑定二维码'}).click();
@@ -13,7 +22,7 @@ export async function bindStudent(control,owner,name,expectedReviewer) {
     await control.getByText(expectedReviewer+'申请绑定「'+name+'」。请现场核对。',{exact:true}).waitFor();
   }
   await control.getByRole('button',{name:'确认绑定'}).click();
-  await control.getByText('设备已绑定，可以关闭窗口，软件继续运行。').waitFor();
+  await control.getByRole('button',{name:'验证班主任身份'}).waitFor();
   const device=(await control.evaluate(()=>window.student.command('state'))).device;
   assert.equal(device.classroomName,name);
   return device;

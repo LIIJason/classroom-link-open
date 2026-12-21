@@ -1,6 +1,6 @@
 {
   "name": "classroom-platform",
-  "version": "0.2.28",
+  "version": "0.2.29",
   "private": true,
   "description": "教室屏幕与通知平台",
   "main": "student/main.cjs",
@@ -13,6 +13,7 @@
     "start": "node server/index.js",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
     "check": "node scripts/check.js",
+    "check:deployment": "node server/check-deployment.js",
     "student": "electron .",
     "build:student": "node scripts/build-student.js",
     "test:browser": "node --test tests/browser.test.js",
@@ -29,11 +30,6 @@
     "electron-builder": "^26.18.0",
     "playwright": "^1.65.1"
   },
-  "pnpm": {
-    "ignoredBuiltDependencies": [
-      "electron-winstaller"
-    ]
-  },
   "build": {
     "appId": "cn.classroom.link.student",
     "beforePack": "scripts/build-firewall-helper.cjs",
@@ -47,12 +43,14 @@
       "student/*.html",
       "student/*.css",
       "student/*.ps1",
+      "student/bulletin-chime.wav",
       "public/styles.css",
       "package.json",
       "public/quality.js",
       "public/call-peer.js",
       "public/call-video-quality.js",
       "public/watch-route.js",
+      "public/route-retry.js",
       "public/release-key.json"
     ],
     "win": {

@@ -3,11 +3,18 @@ import assert from 'node:assert/strict';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {_electron} from 'playwright';
+import {once} from 'node:events';
+import WebSocket from 'ws';
+import {bindStudent,setup} from './helpers.js';
 
 test('同一托盘图标显示共享状态、详情及管理员入口，结束后恢复',{skip:process.platform!=='win32',timeout:20000},async t=>{
-  const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-  const app=await _electron.launch({args:[resolve('.'),'--background',`--classroom-data=${resolve('.data/qa','sharing-tray-'+randomUUID())}`],env});
+  const {origin,teacher}=await setup(t);
+  const owner=await teacher('tray-test');
+  const env={...process.env,CLASSROOM_SERVER:origin};delete env.ELECTRON_RUN_AS_NODE;
+  const profile=resolve(process.env.CLASSROOM_TEST_PROFILE_ROOT ?? '.data/qa','sharing-tray-'+randomUUID());
+  const app=await _electron.launch({args:[resolve('.'),'--background',`--classroom-data=${profile}`],env});
   t.after(()=>app.close());
+  t.diagnostic('隔离学生端 PID '+app.process().pid);
   await app.firstWindow();
   let control;
   for(let i=0;i<60&&!control;i++){
@@ -16,6 +23,22 @@ test('同一托盘图标显示共享状态、详情及管理员入口，结束�
   }
   assert.ok(control,'学生端控制窗口未加载');
   await control.waitForFunction(()=>location.pathname.endsWith('/student/index.html')&&!!window.student);
+  const watch=app.windows().find(window=>window.url().endsWith('/student/watch.html'));
+  const {classroomId}=await bindStudent(control,owner,'托盘测试班');
+  await control.waitForFunction(async()=>(await window.student.command('state')).connected);
+  await app.evaluate(({ipcMain})=>{
+    ipcMain.removeHandler('watch-command');
+    ipcMain.handle('watch-command',()=>new Promise(()=>{}));
+  });
+  await watch.evaluate(()=>{
+    window.watchStarted=false;
+    window.student.onSignal(message=>{if(message.type==='watch-start')window.watchStarted=true;});
+  });
+  const viewer=new WebSocket(origin.replace('http:','ws:')+'/socket',{headers:{Cookie:owner.cookie,Origin:origin}});
+  t.after(()=>viewer.terminate());
+  await once(viewer,'open');
+  viewer.send(JSON.stringify({type:'watch',classroomId}));
+  await watch.waitForFunction(()=>window.watchStarted);
   await app.evaluate(({Tray})=>{
     globalThis.trayUpdates={images:[],tips:[],menus:[],instances:new Set()};
     for(const [method,record] of [
@@ -28,7 +51,7 @@ test('同一托盘图标显示共享状态、详情及管理员入口，结束�
     }
   });
   const publish=async(state,label)=>{
-    await control.evaluate(state=>window.student.sharingState(state),state);
+    await watch.evaluate(state=>window.student.sharingState(state),state);
     for(let i=0;i<40;i++){
       if(await app.evaluate((_electron,label)=>globalThis.trayUpdates.tips.at(-1)?.endsWith(label),label))return;
       await new Promise(r=>setTimeout(r,50));

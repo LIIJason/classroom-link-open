@@ -1,6 +1,7 @@
 import trust from '../student/release-trust.cjs';
 
 export const confirmationTimeoutMs=10*60*1000;
+export const validAttemptId=value=>typeof value==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 export function stableReport(report){
   return report.uptimeSeconds>=60&&(!report.startup||
     (report.startup.version===report.version&&report.startup.status==='ready'));

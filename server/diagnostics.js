@@ -2,9 +2,10 @@ import { Router } from 'express';
 import { authenticatedDevice } from './devices.js';
 import { HttpError, requireRole } from './auth.js';
 import { recordAudit } from './platform.js';
-import {releaseProgress,stableReport} from './release-progress.js';
+import {releaseProgress,stableReport,validAttemptId} from './release-progress.js';
+import {transaction} from './database.js';
 
-const errors=['none','permission-denied','device-missing','device-busy','constraints','device-ended','media-connection','capture-failed','network','server-unavailable','renderer-crashed'];
+const errors=['none','permission-denied','device-missing','device-busy','constraints','device-ended','media-connection','capture-failed','network','server-unavailable','renderer-crashed','voice-cleanup','journal-write'];
 const updateErrors=['none','network','signature','hash','disk','busy','installer','startup','rollback','unsupported'];
 const versionPattern=/^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 const ipv6Statuses = ['reachable', 'no-global-address', 'default-route-ignored', 'unreachable', 'unknown'];
@@ -17,7 +18,8 @@ export function sanitizeReport(body) {
   if(!body || typeof body!=='object' || Array.isArray(body))throw new HttpError(400,'无效设备报告');
   if(typeof body.version!=='string' || !/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(body.version))throw new HttpError(400,'无效版本');
   if(!['Windows 10','Windows 11','Windows','Linux','macOS','unknown'].includes(body.os) || !['x64','arm64','ia32','unknown'].includes(body.arch))throw new HttpError(400,'无效设备系统');
-  if(typeof body.microphoneAllowed!=='boolean' || typeof body.cameraAllowed!=='boolean' || !errors.includes(body.lastError))throw new HttpError(400,'无效设备状态');
+  const pending=body.microphoneAllowed===null && body.cameraAllowed===null;
+  if((!pending && (typeof body.microphoneAllowed!=='boolean' || typeof body.cameraAllowed!=='boolean')) || !errors.includes(body.lastError))throw new HttpError(400,'无效设备状态');
   const result={version:body.version,os:body.os,arch:body.arch,microphoneAllowed:body.microphoneAllowed,cameraAllowed:body.cameraAllowed,lastError:body.lastError};
   if (ipv6Statuses.includes(body.network?.ipv6) && validTime(body.network?.checkedAt)) {
     result.network = { ipv6: body.network.ipv6, checkedAt: body.network.checkedAt };
@@ -54,6 +56,26 @@ export function diagnosticsRoutes(db,hub) {
     const old=db.prepare('SELECT received_at FROM device_reports WHERE device_id=?').get(device.id);
     if(old && Date.now()-old.received_at<5000)throw new HttpError(429,'诊断上报过于频繁');
     const report=sanitizeReport(request.body);
+    const deferred=request.body.deferredInstall;
+    if (typeof deferred?.version==='string' && versionPattern.test(deferred.version) &&
+        (validAttemptId(deferred.attemptId) || validTime(deferred.installingAt))) {
+      transaction(db,()=>{
+        // The heartbeat may arrive while update-installing is still loading its release.
+        if(validAttemptId(deferred.attemptId)){
+          db.prepare(`INSERT OR IGNORE INTO release_cancelled_attempts(version,device_id,attempt_id)
+            SELECT version,device_id,? FROM release_device_offers WHERE version=? AND device_id=?`)
+            .run(deferred.attemptId,deferred.version,device.id);
+        }
+        const {changes}=db.prepare(`UPDATE release_device_steps SET installing_at=NULL,attempt_id=NULL,prior_microphone=NULL,prior_camera=NULL
+          WHERE device_id=? AND version=? AND confirmed_at IS NULL
+          AND (attempt_id=? OR (attempt_id IS NULL AND installing_at=?))
+          AND EXISTS (SELECT 1 FROM release_device_results WHERE device_id=? AND version=? AND status='installing')`)
+          .run(device.id,deferred.version,validAttemptId(deferred.attemptId)?deferred.attemptId:null,
+            validTime(deferred.installingAt)?deferred.installingAt:null,device.id,deferred.version);
+        if(changes) db.prepare("DELETE FROM release_device_results WHERE device_id=? AND version=? AND status='installing'")
+          .run(device.id,deferred.version);
+      });
+    }
     db.prepare('INSERT INTO device_reports VALUES (?,?,?) ON CONFLICT(device_id) DO UPDATE SET received_at=excluded.received_at,report_json=excluded.report_json').run(device.id,Date.now(),JSON.stringify(report));
     if(stableReport(report))db.prepare('UPDATE release_device_steps SET confirmed_at=? WHERE device_id=? AND version=? AND confirmed_at IS NULL').run(Date.now(),device.id,report.version);
     const result=report.updateResult;
@@ -82,7 +104,10 @@ export function diagnosticsRoutes(db,hub) {
       ORDER BY COALESCE(p.installing_at,p.downloaded_at)`).all();
     const latest=new Map(steps.map(step=>[step.device_id,step]));
     const routes=hub.viewingRoutes();
-    response.json({devices:rows.map(({received_at,report_json,...row})=>{
+    const routeStats = hub.routeStats();
+    const classes = new Map(db.prepare("SELECT id,name FROM classrooms WHERE status!='deleted'").all().map(c=>[c.id,c.name]));
+    routeStats.rooms = routeStats.rooms.filter(r=>classes.has(r.classroomId)).map(({classroomId,...room})=>({...room,name:classes.get(classroomId)}));
+    response.json({routeStats,devices:rows.map(({received_at,report_json,...row})=>{
       const diagnostics=report_json?{...JSON.parse(report_json),receivedAt:received_at,stale:Date.now()-received_at>120000}:null;
       const online=hub.isOnline(row.id), step=latest.get(row.id);
       const update=step?{...step,...releaseProgress({version:step.version},{...step,eligible:true},diagnostics,online)}:null;

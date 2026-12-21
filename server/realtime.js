@@ -1,10 +1,12 @@
+import { createRouteStats } from './route-stats.js';
+import { createRetryClock } from '../public/route-retry.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createHmac, randomUUID } from 'node:crypto';
 import { authenticatedDevice } from './devices.js';
-import { HttpError, requireRole, sessionUser } from './auth.js';
+import { HttpError, requireRole, sessionHash, sessionUser } from './auth.js';
 import { recordAudit } from './platform.js';
 import { authorizedClassroom } from './teachers.js';
-import { qualityModes } from '../public/quality.js';
+import { qualityModes, relayQualityLabels } from '../public/quality.js';
 import { createHostSampler, startLoadGuard } from './load-guard.js';
 import { createClassroomCalls } from './calls.js';
 
@@ -26,11 +28,8 @@ export function createRealtimeHub(server, database, options = {}) {
   const watches = new Map();
   const directProbeReports = new Map();
   const restorations = new Set();
-  const classroomMedia = database.prepare('SELECT share_camera, share_microphone FROM classrooms WHERE id = ?');
-  function mediaSharing(classroomId) {
-    const { share_camera, share_microphone } = classroomMedia.get(classroomId);
-    return { camera: share_camera === null ? null : share_camera === 1, microphone: share_microphone === null ? null : share_microphone === 1 };
-  }
+  // Keep the ready message compatible with older students. Installation consent still applies locally.
+  const mediaSharing = { camera: true, microphone: true };
   const platformLimit = database.prepare('SELECT max_watches FROM platform_watch_limit WHERE id=1');
   const platformRelayLimit = database.prepare('SELECT max_watches FROM platform_relay_watch_limit WHERE id=1');
   function currentWatchLimit() {
@@ -81,10 +80,13 @@ export function createRealtimeHub(server, database, options = {}) {
   function send(connection, message) {
     if (connection?.readyState === WebSocket.OPEN) connection.send(JSON.stringify(message));
   }
+  const stats = createRouteStats();
   const calls = createClassroomCalls(database, {
-    send, devices, iceServers,
-    canStart: count => guard?.status().level !== 'critical' && count + watches.size < (currentWatchLimit() ?? Infinity),
+    send, devices, iceServers, directIceServers, stats, canProbe:()=>!guard || guard.status().level === 'normal',
+    canStart: () => guard?.status().level !== 'critical' && hasCapacity(),
   });
+  function totalConnections() { return watches.size + calls.size; }
+  function hasCapacity() { return totalConnections() < (currentWatchLimit() ?? Infinity); }
   function recordDirectProbe(watch, result) {
     directProbeReports.set(watch.deviceId, { result, at: Date.now() });
   }
@@ -98,6 +100,8 @@ export function createRealtimeHub(server, database, options = {}) {
     const watch = watches.get(id);
     if (!watch) return;
     watches.delete(id);
+    if (failure === 'connection') watch.metrics?.failure('connectivity-failed');
+    watch.metrics?.end();
     try {
       auditWatch(watch, id, 'watch-ended', { connected: watch.connected, reason });
     } catch (error) {
@@ -111,8 +115,7 @@ export function createRealtimeHub(server, database, options = {}) {
     calls.invalidate(call => call.deviceId === id, '教室连接已断开');
   }
   function iceServers(userId) {
-    const servers = [];
-    if (options.stunUrl) servers.push({ urls: options.stunUrl });
+    const servers = directIceServers();
     if (options.turnUrls?.length && options.turnSecret) {
       const username = `${Math.floor(Date.now() / 1000) + 3600}:${userId}`;
       servers.push({ urls: options.turnUrls, username, credential: createHmac('sha1', options.turnSecret).update(username).digest('base64') });
@@ -120,7 +123,8 @@ export function createRealtimeHub(server, database, options = {}) {
     return servers;
   }
   function directIceServers() {
-    return /^stuns?:/i.test(options.stunUrl ?? '') ? [{ urls: options.stunUrl }] : [];
+    return String(options.stunUrl ?? '').split(',').map(s=>s.trim())
+      .filter(urls=>/^stuns?:[^\s,]+$/i.test(urls)).map(urls=>({urls}));
   }
   function stopExtra(watch, watchId) {
     if (!watch.extraId) return;
@@ -133,6 +137,7 @@ export function createRealtimeHub(server, database, options = {}) {
     const audioPaused = paused && watch.mediaRoute === 'relay';
     if (watch.videoPaused === paused && (watch.audioPaused ?? false) === audioPaused) return;
     watch.videoPaused = paused;
+    watch.metrics?.pause(paused);
     watch.audioPaused = audioPaused;
     if (paused) stopExtra(watch, watchId);
     send(devices.get(watch.deviceId), {type:'watch-visibility', watchId, paused, audioPaused});
@@ -178,8 +183,7 @@ export function createRealtimeHub(server, database, options = {}) {
         if (!binding || devices.get(binding.id)?.readyState !== WebSocket.OPEN) throw new HttpError(409, '学生端离线');
         if (guard?.status().level === 'critical') throw new HttpError(503, '服务器正在保护现有连接，请稍后再尝试观看');
         const replacing = [...watches.values()].some(watch => watch.viewer === connection);
-        const limit = currentWatchLimit();
-        if (!replacing && limit !== null && watches.size >= limit) throw new HttpError(429, '当前观看人数已达保护上限，请稍后再试');
+        if (!replacing && !hasCapacity()) throw new HttpError(429, '观看和通话连接已达保护上限，请稍后再试');
         const classroomLimit = classroom.maxWatches;
         const classroomWatches = [...watches.values()].filter(watch=>watch.classroomId===classroom.id && watch.viewer!==connection).length;
         if (classroomLimit !== -1 && classroomWatches >= classroomLimit) throw new HttpError(429,'本班同时观看数量已达限额，请稍后再试');
@@ -189,9 +193,6 @@ export function createRealtimeHub(server, database, options = {}) {
         const selection = { source: media.source, systemAudio: media.systemAudio, microphone: media.microphone,
           ...(media.source === 'camera' && media.cameraId && { cameraId: media.cameraId }),
           ...(media.microphone && media.microphoneId && { microphoneId: media.microphoneId }) };
-        const sharing = mediaSharing(classroom.id);
-        if (selection.source === 'camera' && sharing.camera === false) throw new HttpError(409, '班主任已关闭该班级的摄像头共享');
-        if (selection.microphone && sharing.microphone === false) throw new HttpError(409, '班主任已关闭该班级的麦克风共享');
         if (media.quality !== undefined) {
           if (!qualityModes.includes(media.quality)) throw new HttpError(400, '无效画质');
           selection.quality = media.quality;
@@ -214,6 +215,7 @@ export function createRealtimeHub(server, database, options = {}) {
         };
         auditWatch(watch, watchId, 'watch-requested');
         for (const [id, existing] of watches) if (existing.viewer === connection) endWatch(id);
+        if (!directOnly) watch.metrics = stats.begin(classroom.id,'watch');
         watches.set(watchId, watch);
         const start = { type: 'watch-start', watchId, iceServers: servers,
           media: selection, directExtra: !watch.directOnly };
@@ -246,6 +248,7 @@ export function createRealtimeHub(server, database, options = {}) {
         watch.connected = true;
       }
       watch.route = message.route;
+      watch.metrics?.route(watch.route,message.family,watch.videoPaused);
       watch.routeAt = Date.now();
       if (watch.route === 'direct' || watch.route === 'relay') {
         watch.mediaRoute = watch.route;
@@ -275,20 +278,25 @@ export function createRealtimeHub(server, database, options = {}) {
       send(devices.get(watch.deviceId), start);
       return;
     }
+    if (device && message.type === 'watch-network') {
+      if (!watch.videoPaused && watch.route === 'relay') send(watch.viewer,{type:'watch-network',watchId:message.watchId});
+      return;
+    }
     if (message.type === 'watch-probe') {
       const { action, probeId } = message;
       if (typeof probeId !== 'string' || !/^[a-f0-9-]{36}$/.test(probeId)) return;
       const now = Date.now();
       const target = devices.get(watch.deviceId);
       if (!device && action === 'start') {
-        if (watch.videoPaused || !watch.directProbe || watch.route !== 'relay' || now < (watch.nextProbeAt ?? 0) ||
+        if (watch.videoPaused || !watch.directProbe || watch.route !== 'relay' || now <= watch.probe?.until ||
           target?.readyState !== WebSocket.OPEN) return;
         if (guard && guard.status().level !== 'normal') {
           recordDirectProbe(watch, 'server-protection');
           return;
         }
+        watch.retry ??= createRetryClock(Date.now, 500); // Allow for signaling jitter.
+        if (!watch.retry.take(message.changed === true)) return;
         watch.probe = { id: probeId, until: now + 20_000 };
-        watch.nextProbeAt = now + 60_000;
         const start = { type: 'watch-probe', action, watchId: message.watchId, probeId,
           iceServers: directIceServers() };
         send(watch.viewer, start);
@@ -299,6 +307,7 @@ export function createRealtimeHub(server, database, options = {}) {
       const result = { type: 'watch-probe', action, watchId: message.watchId, probeId };
       if (action === 'cancel') {
         if (now <= watch.probe.until) {
+          if (device || viewerProbeFailures.has(message.reason)) watch.metrics?.failure(device ? 'student-cancelled' : message.reason);
           if (device) recordDirectProbe(watch, 'student-cancelled');
           else if (viewerProbeFailures.has(message.reason)) recordDirectProbe(watch, message.reason);
         }
@@ -329,6 +338,12 @@ export function createRealtimeHub(server, database, options = {}) {
       send(watch.viewer, { type: 'quality-result', watchId: message.watchId, quality: message.quality, ok: message.ok });
       return;
     }
+    if (device && message.type === 'watch-relay-quality') {
+      const {level} = message;
+      if (watch.directOnly || (level !== null && (!Number.isInteger(level) || level < 0 || level >= relayQualityLabels.length))) return;
+      send(watch.viewer, {type:'watch-relay-quality', watchId:message.watchId, level});
+      return;
+    }
     if (message.type === 'watch-microphone') {
       const {watchId, requestId, microphoneId} = message;
       if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId)) throw new HttpError(400, '无效麦克风切换请求');
@@ -336,7 +351,7 @@ export function createRealtimeHub(server, database, options = {}) {
       if (device) {
         if (watch.microphoneRequest !== requestId || typeof message.ok !== 'boolean') return;
         watch.microphoneRequest = undefined;
-        send(watch.viewer, {...result, ok:message.ok});
+        send(watch.viewer, {...result, ok:message.ok, ...(!message.ok && message.reconnect === true && {reconnect:true})});
       } else if (watch.sources.microphone && watch.microphoneIds?.has(microphoneId)) {
         watch.microphoneRequest = requestId;
         send(devices.get(watch.deviceId), {type:'watch-microphone', watchId, requestId, microphoneId});
@@ -348,9 +363,7 @@ export function createRealtimeHub(server, database, options = {}) {
           typeof message.microphoneAllowed !== 'boolean' || typeof message.cameraAllowed !== 'boolean') throw new HttpError(400, '无效媒体设备列表');
       watch.directProbe = !watch.directOnly && message.directProbe === true;
       watch.directExtra = !watch.directOnly && message.directExtra === true;
-      const sharing = mediaSharing(watch.classroomId);
-      const cameraAllowed = sharing.camera !== false && message.cameraAllowed;
-      const microphoneAllowed = sharing.microphone !== false && message.microphoneAllowed;
+      const {cameraAllowed, microphoneAllowed} = message;
       watch.extraAvailable = watch.directExtra && cameraAllowed && (watch.sources.source === 'camera' || message.cameras.length > 0);
       if (!watch.extraAvailable) stopExtra(watch, message.watchId);
       reportUnsupportedProbe(watch);
@@ -362,9 +375,28 @@ export function createRealtimeHub(server, database, options = {}) {
         ...(microphones && watch.sources.microphone && validMediaId(message.activeMicrophone) && {activeMicrophone: message.activeMicrophone}) });
       return;
     }
+    if (device && message.type === 'watch-source-error') {
+      const {source, reason, extraId} = message;
+      if (!['deployment', 'permission-denied', 'device-missing', 'device-busy', 'constraints', 'device-ended', 'capture-failed'].includes(reason)) return;
+      const extraSource = watch.sources.source === 'screen' ? 'camera' : 'screen';
+      const requested = extraId !== undefined ? watch.extraId === extraId && source === extraSource
+        : source === watch.sources.source || (source === 'microphone' && watch.sources.microphone) ||
+          (source === 'system' && watch.sources.systemAudio);
+      if (!requested) return;
+      const fallback = message.fallback === 'screen' && source === 'camera' && extraId === undefined;
+      if (fallback) {
+        watch.sources.source = 'screen';
+        watch.extraAvailable = false;
+      }
+      send(watch.viewer, {type:'watch-source-error', watchId:message.watchId, source, reason,
+        ...(extraId && {extraId}), ...(fallback && {fallback:'screen'})});
+      return;
+    }
     if (message.type === 'watch-end' || message.type === 'watch-error') {
-      const failure = device && message.type === 'watch-error' && ['connection','camera'].includes(message.failure) ? message.failure : undefined;
-      return endWatch(message.watchId, message.type === 'watch-error' ? '学生端采集或连接失败，请检查学生端状态' : '观看已结束', failure);
+      const failure = device && message.type === 'watch-error' && ['connection','camera','timeout'].includes(message.failure) ? message.failure : undefined;
+      const reason = failure === 'timeout' ? '学生端采集启动超时，请重新连接'
+        : message.type === 'watch-error' ? '学生端采集或连接失败，请检查学生端状态' : '观看已结束';
+      return endWatch(message.watchId, reason, failure);
     }
     if (message.type !== 'signal') throw new HttpError(400, '不支持的消息');
     const relay = { type: 'signal', watchId: message.watchId };
@@ -379,16 +411,17 @@ export function createRealtimeHub(server, database, options = {}) {
     }
     if (message.description) {
       if (message.description.type !== (device ? 'offer' : 'answer') || typeof message.description.sdp !== 'string' || message.description.sdp.length > 96 * 1024) throw new HttpError(400, '无效媒体描述');
-      if ((watch.directOnly || watch.relayLimited || relay.extraId) && relayCandidate.test(message.description.sdp)) return;
+      if ((watch.directOnly || watch.relayLimited || relay.extraId || relay.probeId) && relayCandidate.test(message.description.sdp)) return;
       relay.description = { type: message.description.type, sdp: message.description.sdp };
       if (device && message.streamRoles) {
         if (typeof message.streamRoles !== 'object' || Array.isArray(message.streamRoles) || Object.entries(message.streamRoles).some(([role, id]) => !['video', 'system', 'microphone'].includes(role) || typeof id !== 'string' || id.length > 128)) throw new HttpError(400, '无效媒体音轨');
         relay.streamRoles = message.streamRoles;
       }
     } else if (message.candidate && typeof message.candidate.candidate === 'string' && message.candidate.candidate.length < 8192) {
-      if ((watch.directOnly || watch.relayLimited || relay.extraId) && relayCandidate.test(message.candidate.candidate)) return;
+      if ((watch.directOnly || watch.relayLimited || relay.extraId || relay.probeId) && relayCandidate.test(message.candidate.candidate)) return;
       relay.candidate = message.candidate;
     } else throw new HttpError(400, '无效连接参数');
+    if (!relay.extraId) watch.metrics?.candidate(device,relay.description?.sdp ?? relay.candidate.candidate);
     send(device ? watch.viewer : devices.get(watch.deviceId), relay);
   }
   server.on('upgrade', (request, socket, head) => {
@@ -434,7 +467,7 @@ export function createRealtimeHub(server, database, options = {}) {
             if ([401, 403].includes(error.status)) connection.close(4003, '访问权限已失效');
           }
         });
-        send(connection, { type: 'ready', ...(device ? { device, mediaSharing:mediaSharing(device.classroomId) } : {}) });
+        send(connection, { type: 'ready', ...(device ? { device, mediaSharing } : {}) });
       });
     } catch (error) {
       socket.write(`HTTP/1.1 ${error.status === 503 ? '503 Service Unavailable' : error.status === 403 ? '403 Forbidden' : '401 Unauthorized'}\r\nConnection: close\r\n\r\n`);
@@ -463,6 +496,7 @@ export function createRealtimeHub(server, database, options = {}) {
       const report = directProbeReports.get(id);
       return report && Date.now() - report.at < DIRECT_PROBE_REPORT_TTL_MS ? report : null;
     },
+    routeStats: stats.snapshot,
     viewingRoutes() {
       const routes=new Map();
       for(const watch of watches.values()){
@@ -474,7 +508,8 @@ export function createRealtimeHub(server, database, options = {}) {
     protectionStatus() {
       const relayWatches = [...watches.values()].filter(watch=>watch.mediaRoute==='relay').length;
       return { ...(guard?.status() ?? { level: 'disabled', telemetryHealthy: false }),
-        watches: watches.size, relayWatches, maxWatches: currentWatchLimit(), maxRelayWatches: currentRelayWatchLimit() };
+        watches: watches.size, calls: calls.size, totalConnections: totalConnections(),
+        relayWatches, maxWatches: currentWatchLimit(), maxRelayWatches: currentRelayWatchLimit() };
     },
     isOnline(id) { return devices.get(id)?.readyState === WebSocket.OPEN; },
     assertDeliveryCapacity(id, bytes) {
@@ -494,21 +529,17 @@ export function createRealtimeHub(server, database, options = {}) {
       connection.send(JSON.stringify(message), (error) => { if (error) onError?.(); });
       return true;
     },
-    invalidateDevices(ids) { for (const id of ids) { directProbeReports.delete(id); closeDeviceWatches(id); devices.get(id)?.close(4003, '设备绑定已替换'); } },
-    updateClassroomMedia(classroomId, revoked) {
-      const binding = database.prepare("SELECT id FROM devices WHERE classroom_id = ? AND status = 'approved'").get(classroomId);
-      if (binding) send(devices.get(binding.id), { type: 'media-sharing', mediaSharing:mediaSharing(classroomId) });
-      calls.invalidate(call => call.classroomId === classroomId &&
-        (revoked.calls || revoked.microphone || (revoked.camera && call.mode === 'video')), '班主任已撤销本次通话所需授权');
-      for (const [id, watch] of watches) {
-        if (watch.classroomId !== classroomId) continue;
-        if ((revoked.camera && watch.sources.source === 'camera') || (revoked.microphone && watch.sources.microphone)) {
-          endWatch(id, '班主任已变更该班级的媒体共享，请重新选择观看来源');
-        } else if (revoked.camera) {
-          watch.extraAvailable = false;
-          stopExtra(watch, id);
-        }
+    invalidateDevices(ids) {
+      for (const id of ids) {
+        directProbeReports.delete(id);
+        closeDeviceWatches(id);
+        const socket=devices.get(id);
+        send(socket,{type:'binding-invalidated'});
+        socket?.close(4003, '设备绑定已替换');
       }
+    },
+    disableClassroomCalls(classroomId) {
+      calls.invalidate(call => call.classroomId === classroomId, '班主任已关闭班级通话');
     },
     invalidateClassroom(classroomId,reason='班级已删除') {
       calls.invalidate(call => call.classroomId === classroomId, reason);
@@ -519,6 +550,14 @@ export function createRealtimeHub(server, database, options = {}) {
       calls.invalidate(call => call.classroomId === classroomId && removed.has(call.teacherId), '本班授权已撤销');
       for (const [id, watch] of watches) {
         if (watch.classroomId === classroomId && removed.has(watch.userId)) endWatch(id, '本班授权已撤销');
+      }
+    },
+    invalidateSession(hash) {
+      for (const [connection, viewer] of viewers) {
+        if (sessionHash(viewer.request) !== hash) continue;
+        calls.invalidate(call => call.teacher === connection, '已退出登录');
+        for (const [id, watch] of watches) if (watch.viewer === connection) endWatch(id, '已退出登录');
+        connection.close(4003, '已退出登录');
       }
     },
     invalidateUser(id) {

@@ -3,7 +3,7 @@ import {api} from './api.js';
 
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const progressLabels={waiting:'待设备检查',offline:'待上线',offered:'已提供更新',available:'设备已收到',downloading:'下载中',ready:'已下载，等待安装',installing:'安装中',confirming:'新版已启动，等待确认',updated:'新版已上线',reported:'曾上报目标版本',unconfirmed:'超时未确认','unknown-install':'安装结果未知','pilot-wait':'等待满足试点条件',failed:'更新失败','rolled-back':'已恢复旧版',newer:'已使用更高版本',unsupported:'不支持自动安装',unavailable:'设备已不可用'};
-const updateErrors={network:'网络错误',signature:'签名校验失败',hash:'文件校验失败',disk:'磁盘空间不足',busy:'设备忙或暂不允许安装',installer:'安装器失败',startup:'新版启动失败',rollback:'回退失败',unsupported:'当前环境不支持'};
+const updateErrors={network:'网络错误',signature:'签名校验失败',hash:'文件校验失败',disk:'磁盘空间不足或文件读写失败',busy:'设备忙或暂不允许安装',installer:'安装器失败',startup:'新版启动失败',rollback:'回退失败',unsupported:'当前环境不支持'};
 const time=n=>new Date(n).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
 function progressCell(d){
   const warning=['failed','unconfirmed','unknown-install','rolled-back'].includes(d.status);

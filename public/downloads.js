@@ -3,7 +3,7 @@ try {
   const response=await fetch('/api/releases'),result=await response.json();if(!response.ok)throw new Error('无法读取版本');
   const releases = result.releases.filter(({ version }) => {
     const [major, minor, patch] = version.split('.').map(Number);
-    return major > 0 || minor > 4 || (minor === 4 && patch >= 12);
+    return (major === 0 && minor === 2 && patch >= 28) || major > 0 || minor > 4 || (minor === 4 && patch >= 12);
   });
   state.hidden=releases.length>0;
   if(!releases.length)state.textContent='安装包尚未发布，请联系平台管理员。';
